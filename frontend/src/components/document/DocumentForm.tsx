@@ -84,8 +84,9 @@ export default function DocumentForm({ form, onChange, errors, marks, disabled }
             {errors.line_items}
           </p>
         )}
-        {/* scrolls sideways on a narrow screen */}
-        <div className="mt-1 overflow-x-auto rounded border border-slate-200 bg-white">
+        {/* scrolls sideways on a narrow screen. `relative` matters: the visually hidden "Remove" header below is position:absolute, and without a positioned
+            ancestor it escapes this box and stretches the WHOLE PAGE to the table's full width (554px+ on a 375px phone) */}
+        <div className="relative mt-1 overflow-x-auto rounded border border-slate-200 bg-white">
           <table aria-labelledby={tableId} className="min-w-full text-sm">
             <thead className="bg-slate-100 text-left text-xs text-slate-600 uppercase">
               <tr>

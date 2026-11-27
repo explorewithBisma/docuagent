@@ -76,6 +76,16 @@ describe('Document detail page', () => {
     })
   })
 
+  it('keeps the line-items table inside a box that scrolls sideways and contains the hidden "Remove" label (so a phone screen is not stretched)', async () => {
+    await open(new FakeBackend())
+    const box = screen.getByRole('table', { name: /Line items/ }).parentElement
+    expect(box).toHaveClass('overflow-x-auto') // the table scrolls inside this box on a narrow screen
+    // `relative` is essential: the visually hidden "Remove" column header is position:absolute, and without a positioned ancestor it escapes the box
+    // and stretches the whole page to the table's width (554px+ on a 375px phone, found in real Chrome)
+    expect(box).toHaveClass('relative')
+    expect(within(box as HTMLElement).getByText('Remove', { selector: '.sr-only' })).toBeInTheDocument()
+  })
+
   describe('duplicates', () => {
     it('an exact duplicate links to the other document and blocks Confirm', async () => {
       await open(new FakeBackend(makeDoc({ duplicate: { kind: 'exact', document_id: 2, reason: 'Document #2 is already saved with the same vendor and invoice number.' } })))

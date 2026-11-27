@@ -22,7 +22,8 @@ export default function DocumentReadOnly({ data }: { data: DocumentDetail['data'
     <div className="space-y-5">
       <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
         {rows.map(([label, value]) => (
-          <div key={label}>
+          // min-w-0: a grid item may shrink below its longest word, so a long value wraps instead of widening the page
+          <div key={label} className="min-w-0">
             <dt className="text-xs text-slate-500">{label}</dt>
             <dd className="text-sm text-slate-900">{value}</dd>
           </div>
