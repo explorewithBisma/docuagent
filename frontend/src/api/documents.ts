@@ -10,6 +10,7 @@ export type DocumentStatus = components['schemas']['DocumentStatus']
 export type DocumentDetail = components['schemas']['DocumentOut']
 export type Issue = components['schemas']['Issue']
 export type DuplicateMatch = components['schemas']['DuplicateMatch']
+export type UploadResult = components['schemas']['UploadResponse']
 
 export const DOCUMENT_STATUSES: readonly DocumentStatus[] = ['draft', 'confirmed']
 
@@ -59,6 +60,23 @@ export function useConfirmDocument(id: number) {
     mutationFn: () => apiPost('/documents/{document_id}/confirm', { params: { document_id: id }, body: { override_issues: false } }),
     onSuccess: onChanged,
     onError: onRefused,
+  })
+}
+
+/** POST /documents/upload (multipart). The AI reads the file during this call, so it can take several seconds.
+ *  `file_duplicate` is true when the backend recognised the same file (SHA-256) and returned the EXISTING record without reading it again. */
+export function useUploadDocument() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (file: File) => {
+      const body = new FormData()
+      body.append('file', file)
+      return apiPost('/documents/upload', { body })
+    },
+    onSuccess: ({ document }) => {
+      queryClient.setQueryData(documentKey(document.id), document) // the review page can show it at once
+      void queryClient.invalidateQueries({ queryKey: ['documents'] }) // and the list will include it
+    },
   })
 }
 

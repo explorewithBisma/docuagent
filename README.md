@@ -125,7 +125,8 @@ npm run dev          # http://localhost:5173
 
 The home page calls `/health` and shows "Backend: ok" or a clear error. **`/documents`** lists the documents (status filter kept in the URL as `?status=draft|confirmed`, refresh button, loading / error / empty states; each row links to `/documents/:id`).
 **`/documents/:id`** is the review page: header with the status and a link to the original file, errors and warnings apart, the duplicate result (an exact duplicate blocks Confirm), an edit form with editable line items, **Save changes** (shows the re-validated issues), and **Confirm** (only with no errors, no exact duplicate and no unsaved edits; it asks "Are you sure?" in the page). A confirmed document is read-only, and leaving with unsaved edits is warned about.
-`/upload` and `/agent` are empty placeholders. Streamlit keeps working alongside it.
+**`/upload`** takes a file by drag and drop or the "Choose file" button (PDF, PNG or JPG, up to 10 MB). Choosing or dropping a file only **selects** it: the page shows its name, size and type with **Upload**, **Choose another** and **Remove**, and nothing is sent (no AI call) until you press Upload. The browser checks the type and size on selection and says why a file is refused (a refused file has no Upload button); the backend stays the real check (file content, 5-page limit), and its messages are shown too. While the AI reads the file the page shows an "extracting" state, and on success it opens the new document. If the same file was uploaded before, it says so and links to the existing document. Backend and AI failures are explained, with "Try again" when it can help.
+`/agent` is an empty placeholder. Streamlit keeps working alongside it.
 
 | Command (in `frontend/`) | What it does |
 |---|---|
