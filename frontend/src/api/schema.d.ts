@@ -218,6 +218,11 @@ export interface components {
             content: string;
             /** Tool Trace */
             tool_trace?: components["schemas"]["ToolTraceEntry"][];
+            /**
+             * Limit Reached
+             * @default false
+             */
+            limit_reached: boolean;
         };
         /** ChatRequest */
         ChatRequest: {
@@ -235,6 +240,11 @@ export interface components {
             /** Tool Trace */
             tool_trace: components["schemas"]["ToolTraceEntry"][];
             pending_action?: components["schemas"]["PendingAction"] | null;
+            /**
+             * Limit Reached
+             * @default false
+             */
+            limit_reached: boolean;
         };
         /** ConfirmRequest */
         ConfirmRequest: {
@@ -319,6 +329,15 @@ export interface components {
             document_id: number;
             /** Reason */
             reason: string;
+        };
+        /** FieldChange */
+        FieldChange: {
+            /** Field */
+            field: string;
+            /** Old */
+            old?: string | null;
+            /** New */
+            new?: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -467,6 +486,8 @@ export interface components {
             source_message?: {
                 [key: string]: unknown;
             } | null;
+            /** Changes */
+            changes?: components["schemas"]["FieldChange"][];
         };
         /** UploadResponse */
         UploadResponse: {

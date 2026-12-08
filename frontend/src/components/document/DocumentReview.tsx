@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { useBlocker } from 'react-router'
+import { Link, useBlocker } from 'react-router'
 import { API_URL } from '../../api/client'
 import { useConfirmDocument, useSaveDocument, type DocumentDetail } from '../../api/documents'
 import { diffForm, toForm, type FormValues } from '../../lib/documentForm'
@@ -24,9 +24,14 @@ function Header({ doc }: { doc: DocumentDetail }) {
           {doc.provider ? ` · read by ${doc.provider}` : ''}
         </p>
       </div>
-      <a href={`${API_URL}/documents/${doc.id}/file`} target="_blank" rel="noreferrer" className="rounded border border-slate-300 bg-white px-3 py-1 text-sm text-blue-700 hover:bg-slate-100">
-        Open original file ↗
-      </a>
+      <div className="flex flex-wrap gap-2">
+        <Link to={`/agent?document=${doc.id}`} className="rounded border border-slate-300 bg-white px-3 py-1 text-sm text-blue-700 hover:bg-slate-100">
+          Ask the agent
+        </Link>
+        <a href={`${API_URL}/documents/${doc.id}/file`} target="_blank" rel="noreferrer" className="rounded border border-slate-300 bg-white px-3 py-1 text-sm text-blue-700 hover:bg-slate-100">
+          Open original file ↗
+        </a>
+      </div>
     </header>
   )
 }

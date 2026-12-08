@@ -23,7 +23,8 @@ Not built yet: the React screens, n8n, RAG / invoice analytics, an MCP server, a
 
 ## The agent (Phase 2)
 
-Open the **Agent** page in the Streamlit sidebar: upload a document, then chat ("review this", "invoice number is INV-2231", "save it").
+Open the **Agent** page in the Streamlit sidebar (or **Agent** in the React app at http://localhost:5173/agent, or "Ask the agent" on a document's review page): choose or upload a document, then chat ("review this", "invoice number is INV-2231", "save it").
+In the React app each document has its own chat that is kept between visits, and the save request shows exactly what the agent changed (old -> new) and the full values that will be saved.
 
 - **Model**: a Groq text model with tool calling, `AGENT_MODEL` (default `openai/gpt-oss-20b`, `reasoning_effort=low`), separate from the vision `GROQ_MODEL`.
 - **Tools** (thin wrappers over `backend/services`): `get_document`, `extract_document`, `validate_document`, `check_duplicates`, `update_fields`, `request_confirmation`, `search_documents`.

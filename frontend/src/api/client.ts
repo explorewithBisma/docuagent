@@ -40,10 +40,13 @@ export interface RequestOptions<P extends keyof paths, M extends Method> {
 /** What went wrong, in words a user can read. `status` is 0 when the backend could not be reached at all. */
 export class ApiError extends Error {
   readonly status: number
-  constructor(message: string, status: number) {
+  /** The backend's raw `detail` (a string or an object like `{message, stale: true}`), for the few callers that must tell errors apart. */
+  readonly detail: unknown
+  constructor(message: string, status: number, detail?: unknown) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.detail = detail
   }
 }
 
@@ -88,7 +91,7 @@ async function request<P extends PathsFor<M>, M extends Method>(method: M, path:
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => undefined)
     const detail = body && typeof body === 'object' && 'detail' in body ? (body as { detail: unknown }).detail : undefined
-    throw new ApiError(errorText(detail, `The backend answered HTTP ${response.status}.`), response.status)
+    throw new ApiError(errorText(detail, `The backend answered HTTP ${response.status}.`), response.status, detail)
   }
   return (await response.json()) as ResponseOf<P, M>
 }
