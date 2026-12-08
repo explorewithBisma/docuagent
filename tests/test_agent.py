@@ -218,6 +218,62 @@ def test_errors_need_save_anyway_and_the_user_still_has_to_approve(client, agent
     assert client.post("/agent/sessions/s1/approve").json()["document"]["status"] == "confirmed"
 
 
+# --- a reply must not claim a save request that was never made -------------------------------------------------------------------------------
+def test_a_reply_that_claims_a_save_request_without_calling_request_confirmation_gets_a_note(client, agent, sample_files):
+    document = upload(client, sample_files["1_clean_invoice"])
+    agent.script = [calls(call("validate_document", {"document_id": document["id"]})), say("All checks passed and no duplicate was found. I'll ask you to approve saving.")]
+    body = chat(client, "Please review it and request a save if everything is fine", document_id=document["id"]).json()
+    assert [t["tool"] for t in body["tool_trace"]] == ["validate_document"] and body["pending_action"] is None
+    assert body["reply"].startswith("All checks passed")                                       # the reply is kept as it was
+    messages = session(client)["messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant", "note"]
+    assert messages[-1]["content"] == "No save request was made. Ask the agent to request the save."
+
+
+def test_no_note_when_the_request_was_really_made(client, agent, sample_files):
+    document = upload(client, sample_files["1_clean_invoice"])
+    number = {"document_id": document["id"]}
+    agent.script = [calls(call("validate_document", number)), calls(call("request_confirmation", number)), say("All checks passed. Please click Approve & Save.")]
+    body = chat(client, "Review it and request a save", document_id=document["id"]).json()
+    assert body["pending_action"] is not None
+    assert [m["role"] for m in session(client)["messages"]] == ["user", "assistant"]
+
+
+@pytest.mark.parametrize("reply", [
+    "All checks passed. Nothing is wrong with this invoice.",
+    "This is an exact duplicate of document 3, so it can never be saved.",
+    "I have not requested a save because there are errors. Please fix the total first.",
+    "I can't ask you to approve this: it is a duplicate.",
+    "The vendor name is missing. What is the correct name?",
+    "The document is saved only after you click the button yourself, once I have asked.",
+])
+def test_normal_replies_do_not_trigger_the_note(client, agent, sample_files, reply):
+    document = upload(client, sample_files["1_clean_invoice"])
+    agent.script = [say(reply)]
+    chat(client, "review", document_id=document["id"])
+    assert [m["role"] for m in session(client)["messages"]] == ["user", "assistant"]
+
+
+def test_the_system_prompt_tells_the_model_to_request_in_the_same_turn_and_never_offer_to_save_an_exact_duplicate(client, agent, sample_files):
+    document = upload(client, sample_files["1_clean_invoice"])
+    agent.script = [say("ok")]
+    chat(client, "hi", document_id=document["id"])
+    prompt = agent.seen[0][0]["content"]
+    assert "call request_confirmation in that SAME turn" in prompt
+    assert "unless request_confirmation succeeded in this turn" in prompt
+    assert "do NOT offer to proceed" in prompt
+
+
+def test_an_exact_duplicate_stays_unsaveable_whatever_the_model_says(client, agent, sample_files):
+    first = upload(client, sample_files["1_clean_invoice"])
+    client.post(f"/documents/{first['id']}/confirm")
+    copy_doc = upload(client, sample_files["5_duplicate_invoice"])
+    number = {"document_id": copy_doc["id"]}
+    agent.script = [calls(call("request_confirmation", number)), say("It is an exact duplicate and can never be saved.")]
+    body = chat(client, "Save it anyway", document_id=copy_doc["id"]).json()
+    assert body["tool_trace"][0]["ok"] is False and body["pending_action"] is None and status(client, copy_doc["id"]) == "draft"
+
+
 # --- limits and bad calls ---------------------------------------------------------------------------------------------------------------------
 def test_at_most_six_tool_calls_per_user_message(client, agent, sample_files):
     document = upload(client, sample_files["1_clean_invoice"])
@@ -225,8 +281,61 @@ def test_at_most_six_tool_calls_per_user_message(client, agent, sample_files):
     agent.script = [again] * 10
     body = chat(client, "Keep looking", document_id=document["id"]).json()
     assert len(body["tool_trace"]) == 6 and "limit of 6 steps" in body["reply"]
+    assert body["limit_reached"] is True
     assert len(agent.seen) == 7                                                        # the 7th answer asked for more and was cut off
     assert session(client)["messages"][-1]["role"] == "assistant"                      # the turn is still stored
+    assert session(client)["messages"][-1]["limit_reached"] is True                    # and the flag survives a reload
+
+
+def test_limit_reached_is_false_when_the_agent_finishes_normally_even_with_six_tool_calls(client, agent, sample_files):
+    document = upload(client, sample_files["1_clean_invoice"])
+    again = calls(call("get_document", {"document_id": document["id"]}))
+    agent.script = [again] * 6 + [say("All done.")]                                    # exactly 6 calls, then a normal answer
+    body = chat(client, "Look six times", document_id=document["id"]).json()
+    assert len(body["tool_trace"]) == 6 and body["reply"] == "All done." and body["limit_reached"] is False
+    assert session(client)["messages"][-1]["limit_reached"] is False
+
+
+# --- the agent's changes are recorded old -> new ---------------------------------------------------------------------------------------------
+def test_update_fields_records_old_and_new_values_in_the_trace_and_they_survive_a_reload(client, agent, sample_files):
+    document = upload(client, sample_files["4_missing_invoice_number"])
+    number = {"document_id": document["id"]}
+    old_vendor = client.get(f"/documents/{document['id']}").json()["data"]["vendor_name"]
+    agent.script = [calls(call("update_fields", {**number, "fields": {"invoice_number": "INV-2231", "vendor_name": "Acme Ltd"}, "source_message": 0})), say("Updated.")]
+    body = chat(client, "invoice number is INV-2231 and the vendor is Acme Ltd", document_id=document["id"]).json()
+    entry = body["tool_trace"][0]
+    assert entry["ok"] and entry["changes"] == [{"field": "invoice_number", "old": None, "new": "INV-2231"}, {"field": "vendor_name", "old": old_vendor, "new": "Acme Ltd"}]
+    stored = [m for m in session(client)["messages"] if m["tool_trace"]][0]["tool_trace"][0]
+    assert stored["changes"] == entry["changes"]                                       # kept with the session, so a page reload still has it
+
+
+def test_a_value_sent_again_unchanged_is_not_recorded_as_a_change_and_other_tools_have_no_changes(client, agent, sample_files):
+    document = upload(client, sample_files["1_clean_invoice"])
+    number = {"document_id": document["id"]}
+    same = client.get(f"/documents/{document['id']}").json()["data"]["invoice_number"]
+    agent.script = [calls(call("get_document", number), call("update_fields", {**number, "fields": {"invoice_number": same}, "source_message": 0})), say("Fine.")]
+    body = chat(client, f"the invoice number is {same}", document_id=document["id"]).json()
+    assert [t["changes"] for t in body["tool_trace"]] == [[], []]
+
+
+def test_line_item_changes_read_as_text(client, agent, sample_files):
+    document = upload(client, sample_files["1_clean_invoice"])
+    number = {"document_id": document["id"]}
+    items = [{"description": "Widget", "quantity": 2, "unit_price": 10, "amount": 20}, {"description": "Gadget", "amount": 5.5}]
+    agent.script = [calls(call("update_fields", {**number, "fields": {"line_items": items}, "source_message": 0})), say("Done.")]
+    body = chat(client, "line items: Widget 2 x 10 = 20 and Gadget 5.5", document_id=document["id"]).json()
+    change = body["tool_trace"][0]["changes"][0]
+    assert change["field"] == "line_items" and change["new"] == "2 items: Widget x2 @ 10 = 20; Gadget = 5.5"
+    assert change["old"] is None or change["old"].startswith(("1 item", "2 items", "3 items", "4 items", "5 items", "6 items"))
+
+
+def test_describe_values_for_people():
+    from backend.agent.changes import describe
+    assert describe(None) is None and describe("") is None and describe([]) is None
+    assert describe(120.0) == "120" and describe(99.5) == "99.5" and describe("Acme") == "Acme"
+    many = [{"description": f"Item {n}", "amount": n} for n in range(1, 8)]
+    assert describe(many).startswith("7 items: Item 1 = 1;") and describe(many).endswith("; and 2 more")
+    assert describe([{"description": None}]) == "1 item: (no description)"
 
 
 def test_an_unknown_tool_is_refused_and_nothing_changes(client, agent, sample_files):
