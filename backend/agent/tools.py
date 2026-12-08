@@ -3,6 +3,7 @@ results are compact, and every string taken from a document is wrapped as untrus
 
 There is deliberately NO tool that confirms a document: request_confirmation only writes a pending_action; the user approves it in the UI."""
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal, Optional
 
@@ -10,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from backend.agent import grounding
+from backend.agent.changes import changes_between
 from backend.agent.untrusted import wrap, wrap_tree
 from backend.config import Settings
 from backend.llm.runner import ResilientExtractor
@@ -36,6 +38,7 @@ class ToolResult:
     data: dict[str, Any]                       # what the model sees (compact)
     summary: str                               # one line for the "What the agent did" panel
     source_message: Optional[dict[str, Any]] = None
+    changes: list[dict[str, Any]] = field(default_factory=list)      # update_fields: [{field, old, new}] for the fields that really changed
 
 
 # --- arguments (Pydantic-validated; unknown arguments are refused) ------------------------------------------------------------------
@@ -157,12 +160,14 @@ def update_fields(args: UpdateFieldsArgs, ctx: ToolContext) -> ToolResult:
     if not ok:
         raise ToolError(reason)
     source = {"index": index, "text": ctx.chat.messages[index]["content"][:120]}
+    before = copy.deepcopy(doc.data or {})
     try:
         docs.apply_patch(ctx.db, ctx.settings, doc, patch)
     except docs.WorkflowError as error:
         raise _workflow(error) from error
+    changes = changes_between(before, doc.data or {}, list(patch))
     return ToolResult({"updated": sorted(patch), "issues": _issues_view(doc), "duplicate": _duplicate_view(doc)},
-                      f"updated {', '.join(sorted(patch))}; {len(doc.issues)} issue(s) left", source_message=source)
+                      f"updated {', '.join(sorted(patch))}; {len(doc.issues)} issue(s) left", source_message=source, changes=changes)
 
 
 def request_confirmation(args: ConfirmationArgs, ctx: ToolContext) -> ToolResult:

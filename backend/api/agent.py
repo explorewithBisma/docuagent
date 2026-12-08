@@ -31,7 +31,7 @@ def _raise(error: docs.WorkflowError):
 
 def _session_out(chat) -> SessionOut:
     return SessionOut(session_id=chat.id, document_id=chat.document_id, pending_action=PendingAction.model_validate(chat.pending_action) if chat.pending_action else None,
-                      messages=[ChatMessageOut(index=i, role=m["role"], content=m["content"], tool_trace=m.get("tool_trace", [])) for i, m in enumerate(chat.messages)])
+                      messages=[ChatMessageOut(index=i, role=m["role"], content=m["content"], tool_trace=m.get("tool_trace", []), limit_reached=m.get("limit_reached", False)) for i, m in enumerate(chat.messages)])
 
 
 @router.post("/chat", response_model=ChatResponse)

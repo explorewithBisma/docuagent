@@ -13,6 +13,12 @@ class ChatRequest(BaseModel):
     document_id: Optional[int] = None
 
 
+class FieldChange(BaseModel):
+    field: str
+    old: Optional[str] = None                             # readable text; null = the field was empty. Line items read like "2 items: Widget x2 @ 10 = 20"
+    new: Optional[str] = None
+
+
 class ToolTraceEntry(BaseModel):
     step: int
     tool: str
@@ -20,6 +26,7 @@ class ToolTraceEntry(BaseModel):
     ok: bool
     summary: str = ""
     source_message: Optional[dict[str, Any]] = None      # update_fields: which user message the values came from {index, text}
+    changes: list[FieldChange] = Field(default_factory=list)   # update_fields: the fields that really changed (old -> new); empty for other tools
 
 
 class PendingAction(BaseModel):
@@ -35,6 +42,7 @@ class ChatResponse(BaseModel):
     reply: str
     tool_trace: list[ToolTraceEntry]
     pending_action: Optional[PendingAction] = None
+    limit_reached: bool = False                           # True: the agent stopped at its tool-call limit for this message; the user can say "continue"
 
 
 class ChatMessageOut(BaseModel):
@@ -42,6 +50,7 @@ class ChatMessageOut(BaseModel):
     role: str                                             # user | assistant | note
     content: str
     tool_trace: list[ToolTraceEntry] = Field(default_factory=list)
+    limit_reached: bool = False
 
 
 class SessionOut(BaseModel):

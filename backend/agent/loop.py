@@ -68,6 +68,8 @@ def _execute(call: ToolCall, ctx: ToolContext, step: int) -> tuple[dict[str, Any
     entry.update(ok=True, summary=result.summary)
     if result.source_message is not None:
         entry["source_message"] = result.source_message
+    if result.changes:
+        entry["changes"] = result.changes
     return result.data, entry
 
 
