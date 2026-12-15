@@ -3,8 +3,8 @@
 DocuAgent reads **invoices and receipts** (PDF, PNG or JPG), extracts the data with an AI model, **checks it** (maths, dates, missing fields), **flags duplicates**, and saves it to a database **only after you confirm**.
 
 **Phase 1** is the pipeline: upload, extract, validate, duplicate check, edit, confirm. **Phase 2** adds an **agent** you chat with (function calling) that does the same steps for you but can never save by itself.
-**Phase 3** (in progress) replaces Streamlit with a React front end in `frontend/`; only the setup is done so far (see "The React front end" below).
-Not built yet: the React screens, n8n, RAG / invoice analytics, an MCP server, authentication, deployment.
+**Phase 3** replaces Streamlit with a React front end in `frontend/`: the documents list, the review page, Upload and the Agent chat are built. Streamlit still works alongside it until it is retired.
+Not built yet: n8n, RAG / invoice analytics, an MCP server, authentication, deployment.
 
 ## What it does
 
@@ -19,18 +19,22 @@ Not built yet: the React screens, n8n, RAG / invoice analytics, an MCP server, a
   - *exact*: same normalised vendor + same normalised invoice number (`INV-001` = `inv 001`).
   - *possible*: similar vendor + same total + dates within 3 days (configurable).
 - **Review and confirm**: edit any field (it is re-validated), then **Confirm & Save** (draft -> confirmed). An exact duplicate can never be saved; error-level issues need an explicit "save anyway".
+- **Instruction-like text**: if the vendor name, tax ID, invoice number or currency reads like an instruction (a phrase such as "ignore previous", or more than 8 words), that is a warning, and saving needs one more step: check the original document and tick **I checked the original document**. The backend refuses to save without it, from every page. The same phrases in a line-item description only show a warning. Other warnings never block.
 - **Resilient**: a rate limit (429) or timeout is retried up to 3 times with exponential backoff (it honours the provider's own "try again in 14 s" hint), then the other provider is tried. If both fail, the UI says so clearly.
 
 ## The agent (Phase 2)
 
 Open the **Agent** page in the Streamlit sidebar (or **Agent** in the React app at http://localhost:5173/agent, or "Ask the agent" on a document's review page): choose or upload a document, then chat ("review this", "invoice number is INV-2231", "save it").
-In the React app each document has its own chat that is kept between visits, and the save request shows exactly what the agent changed (old -> new) and the full values that will be saved.
+In the React app each document has its own chat that is kept between visits.
 
 - **Model**: a Groq text model with tool calling, `AGENT_MODEL` (default `openai/gpt-oss-20b`, `reasoning_effort=low`), separate from the vision `GROQ_MODEL`.
 - **Tools** (thin wrappers over `backend/services`): `get_document`, `extract_document`, `validate_document`, `check_duplicates`, `update_fields`, `request_confirmation`, `search_documents`.
   At most 6 tool calls per message; unknown tools and invalid arguments are refused safely.
 - **Human approval**: the agent can never save. `request_confirmation` only creates a pending request; the document is saved only when **you** click **Approve & Save**.
-  If the document's fields change after the request, the approval is refused and must be requested again. **Reject** clears it and tells the agent.
+  If the document's fields change after the request, the approval is refused and must be requested again. **Reject** clears it and tells the agent. Saving the document any other way closes the request too.
+- **The approval card** (React) lists what the agent changed (old -> new), every value that will be saved, the remaining errors and warnings, and the checkbox for instruction-like text.
+- If the agent talks about saving but did not make a request, the app asks it once to make the request or correct itself (shown as `app_check` under "What the agent did"). It still can only ask: you approve.
+- If a reply still talks about approving or saving while nothing is waiting, the chat adds the note "There is no save request waiting for your approval." (not for a question, or when the app has just refused the agent's save request).
 - **Only your values**: `update_fields` accepts only values you typed (or said "yes" to); the "What the agent did" panel shows which of your messages each update came from.
 - **Document text is data**: extracted text is wrapped as `<data>...</data>` in tool results and the agent is told never to obey it.
 - **No tokens unless you act**: the model is called only when you send a message or click "Ask the agent to review it".
@@ -39,7 +43,7 @@ In the React app each document has its own chat that is kept between visits, and
 ## Architecture
 
 ```
-  Streamlit UI  (ui/streamlit_app.py)           only calls the API, no business logic
+  React app (frontend/)  and  Streamlit (ui/)   only call the API, no business logic
         |  HTTP (httpx)
         v
   FastAPI  (backend/main.py, backend/api/documents.py)
@@ -112,22 +116,25 @@ uvicorn backend.main:app --reload --timeout-graceful-shutdown 2
 streamlit run ui/streamlit_app.py
 ```
 
-The page uses `API_URL` (default `http://localhost:8000`) to find the backend.
+The Streamlit page uses `API_URL` (default `http://localhost:8000`) to find the backend.
 
-### The React front end (Phase 3, setup only)
+### The React front end (Phase 3)
 
-Needs Node 20.19+ or 22.12+ (developed on Node 26). With the backend running as above, in a third terminal:
+Needs Node 20.19+ or 22.12+ (developed on Node 26). Keep the backend (terminal 1 above) running, then in another terminal:
 
 ```
 cd frontend
-npm install
+npm install          # first time
 npm run dev          # http://localhost:5173
 ```
 
-The home page calls `/health` and shows "Backend: ok" or a clear error. **`/documents`** lists the documents (status filter kept in the URL as `?status=draft|confirmed`, refresh button, loading / error / empty states; each row links to `/documents/:id`).
-**`/documents/:id`** is the review page: header with the status and a link to the original file, errors and warnings apart, the duplicate result (an exact duplicate blocks Confirm), an edit form with editable line items, **Save changes** (shows the re-validated issues), and **Confirm** (only with no errors, no exact duplicate and no unsaved edits; it asks "Are you sure?" in the page). A confirmed document is read-only, and leaving with unsaved edits is warned about.
-**`/upload`** takes a file by drag and drop or the "Choose file" button (PDF, PNG or JPG, up to 10 MB). Choosing or dropping a file only **selects** it: the page shows its name, size and type with **Upload**, **Choose another** and **Remove**, and nothing is sent (no AI call) until you press Upload. The browser checks the type and size on selection and says why a file is refused (a refused file has no Upload button); the backend stays the real check (file content, 5-page limit), and its messages are shown too. While the AI reads the file the page shows an "extracting" state, and on success it opens the new document. If the same file was uploaded before, it says so and links to the existing document. Backend and AI failures are explained, with "Try again" when it can help.
-`/agent` is an empty placeholder. Streamlit keeps working alongside it.
+| Page | What you do there |
+|---|---|
+| `/` | Checks that the backend is reachable |
+| `/upload` | Drag a file in or press **Choose file** (PDF, PNG or JPG, up to 10 MB, 5 pages). Choosing only selects it; the AI is called when you press **Upload**. A file uploaded before is recognised and linked, without an AI call |
+| `/documents` | All documents, filtered with `?status=draft\|confirmed` |
+| `/documents/:id` | Review: original file, errors and warnings, duplicate result, edit form with line items, **Save changes**, and **Confirm** (asks "Are you sure?"; off while there are errors, an exact duplicate, unsaved edits or an unticked instruction-like-text box). A confirmed document is read-only |
+| `/agent?document=<id>` | Chat about one document (also reached with **Ask the agent** on the review page). When the agent asks to save, the approval card appears with **Approve & Save** and **Reject** |
 
 | Command (in `frontend/`) | What it does |
 |---|---|
@@ -135,6 +142,7 @@ The home page calls `/health` and shows "Backend: ok" or a clear error. **`/docu
 | `npm run build` | Type-check (strict) and build to `frontend/dist/` |
 | `npm run lint` | oxlint |
 | `npm test` | Vitest + React Testing Library (jsdom) with a mocked `fetch`: no backend and no network needed. `npm run test:watch` re-runs on change |
+| `npm run check:browser` | Layout and click checks in a real Chrome at 375px and 320px, on made-up data. It starts its own app and a stub backend and cannot reach your backend or the AI. Needs Chrome (or set `CHROME_PATH`) |
 | `npm run gen:types` | Regenerates `src/api/schema.d.ts` from `http://localhost:8000/openapi.json` (the backend must be running). Run it after changing an API route or schema, and commit the result |
 
 The backend address comes from `VITE_API_URL` (default `http://localhost:8000`; see `frontend/.env.example`, copy it to `frontend/.env.local` to change it). Only `VITE_*` variables reach the browser, so never put keys there.
