@@ -3,7 +3,7 @@
 from sqlalchemy.orm import Session
 
 from backend.agent import prompts
-from backend.agent.claims import NO_REQUEST_NOTE, claims_a_save_was_requested
+from backend.agent.claims import NO_REQUEST_NOTE, needs_note
 from backend.agent.llm import AgentLLM
 from backend.agent.loop import run_turn
 from backend.agent.schemas import ChatRequest, ChatResponse, ToolTraceEntry
@@ -24,7 +24,8 @@ def handle_chat(db: Session, settings: Settings, extractor: ResilientExtractor, 
 
     trace = [ToolTraceEntry.model_validate(entry) for entry in result.trace]
     agent_sessions.append(chat, "assistant", result.reply, tool_trace=[t.model_dump(mode="json") for t in trace], limit_reached=result.limit_reached)
-    if chat.pending_action is None and claims_a_save_was_requested(result.reply):
-        agent_sessions.append(chat, "note", NO_REQUEST_NOTE)         # the reply promised a request that was never made: say so, keep the reply
+    pending = agent_sessions.live_pending(db, chat)
+    if pending is None and needs_note(result.reply, trace):
+        agent_sessions.append(chat, "note", NO_REQUEST_NOTE)         # the user knows nothing is waiting
     db.commit()
-    return ChatResponse(reply=result.reply, tool_trace=trace, pending_action=chat.pending_action, limit_reached=result.limit_reached)
+    return ChatResponse(reply=result.reply, tool_trace=trace, pending_action=pending, limit_reached=result.limit_reached)

@@ -29,8 +29,9 @@ def _raise(error: docs.WorkflowError):
     raise HTTPException(status_code=error.status_code, detail=error.detail)
 
 
-def _session_out(chat) -> SessionOut:
-    return SessionOut(session_id=chat.id, document_id=chat.document_id, pending_action=PendingAction.model_validate(chat.pending_action) if chat.pending_action else None,
+def _session_out(db: Session, chat) -> SessionOut:
+    pending = agent_sessions.live_pending(db, chat)
+    return SessionOut(session_id=chat.id, document_id=chat.document_id, pending_action=PendingAction.model_validate(pending) if pending else None,
                       messages=[ChatMessageOut(index=i, role=m["role"], content=m["content"], tool_trace=m.get("tool_trace", []), limit_reached=m.get("limit_reached", False)) for i, m in enumerate(chat.messages)])
 
 
@@ -48,7 +49,7 @@ def chat(request: ChatRequest, db: Session = Depends(get_db), settings: Settings
 @router.get("/sessions/{session_id}", response_model=SessionOut)
 def get_session(session_id: str, db: Session = Depends(get_db)) -> SessionOut:
     try:
-        return _session_out(agent_sessions.get_or_404(db, session_id))
+        return _session_out(db, agent_sessions.get_or_404(db, session_id))
     except docs.WorkflowError as error:
         _raise(error)
 

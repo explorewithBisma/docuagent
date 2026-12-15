@@ -3,6 +3,7 @@
   upload  -> check type / size / pages -> same file before? (return it, no LLM call) -> LLM extraction -> validation -> duplicate check -> draft
   patch   -> the user fixes fields -> validation and duplicate check run again
   confirm -> blocked by an exact duplicate (always) or by error-level issues (unless overridden) -> status "confirmed"
+             (and every chat's waiting save request for this document is closed)
 """
 
 from dataclasses import dataclass
@@ -15,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from backend.config import Settings
 from backend.llm.runner import ExtractionFailed, ResilientExtractor
-from backend.models import Document, utcnow
+from backend.models import ChatSession, Document, utcnow
 from backend.schemas import (DocumentOut, DocumentStatus, DocumentSummary, DuplicateKind, DuplicateMatch, Invoice, Issue)
 from backend.services.duplicates import find_duplicate
 from backend.services.files import SourceFile, UnreadableFile, count_pages, detect_file_type, sha256_hex
@@ -144,6 +145,13 @@ def apply_patch(session: Session, settings: Settings, doc: Document, patch: dict
     return doc
 
 
+def _close_save_requests(session: Session, document_id: int) -> None:
+    """A saved document cannot be waiting for approval anywhere, whichever route saved it."""
+    for chat in session.scalars(select(ChatSession)):
+        if chat.pending_action and chat.pending_action.get("document_id") == document_id:
+            chat.pending_action = None
+
+
 def confirm(session: Session, settings: Settings, doc: Document, override_issues: bool = False) -> Document:
     if doc.status == "confirmed":
         raise WorkflowError(409, "This document is already confirmed.")
@@ -158,6 +166,7 @@ def confirm(session: Session, settings: Settings, doc: Document, override_issues
         session.commit()
         raise WorkflowError(422, {"message": "The document still has errors. Fix them, or confirm anyway.", "issues": [i.model_dump(mode="json") for i in issues]})
     doc.status, doc.confirmed_at = "confirmed", utcnow()
+    _close_save_requests(session, doc.id)
     session.commit()
     return doc
 

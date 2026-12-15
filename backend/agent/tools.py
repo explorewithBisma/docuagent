@@ -174,7 +174,7 @@ def request_confirmation(args: ConfirmationArgs, ctx: ToolContext) -> ToolResult
     """Only records a request. Nothing is saved until the user clicks Approve in the UI."""
     doc = _own_document(ctx, args.document_id, change=True)
     if doc.status == "confirmed":
-        raise ToolError("This document is already saved.")
+        raise ToolError("This document is already saved (approved earlier). This is not a duplicate problem.")
     duplicate = doc.duplicate
     if duplicate and duplicate["kind"] == DuplicateKind.exact.value:
         raise ToolError(f"This is an exact duplicate of saved document {duplicate['document_id']}, so it can never be saved. Tell the user.")

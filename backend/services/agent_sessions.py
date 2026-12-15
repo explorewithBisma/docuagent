@@ -60,6 +60,16 @@ def make_pending(doc: Document, save_anyway: bool) -> dict[str, Any]:
                         "warnings": sum(1 for i in issues if i["severity"] == Severity.warning.value)}}
 
 
+def live_pending(db: Session, chat: ChatSession) -> Optional[dict[str, Any]]:
+    """The save request still waiting, or None. A request for a document that is already saved is not waiting (also covers older stored data)."""
+    pending = chat.pending_action
+    if pending:
+        doc = db.get(Document, pending["document_id"])
+        if doc is not None and doc.status == "confirmed":
+            return None
+    return pending
+
+
 def _clear(db: Session, chat: ChatSession, note: str) -> None:
     chat.pending_action = None
     append(chat, "note", note)
