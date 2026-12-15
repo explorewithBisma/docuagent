@@ -4,10 +4,12 @@ import { API_URL } from '../../api/client'
 import { useConfirmDocument, useSaveDocument, type DocumentDetail } from '../../api/documents'
 import { diffForm, toForm, type FormValues } from '../../lib/documentForm'
 import { formatDateTime } from '../../lib/format'
+import { instructionWarnings } from '../../lib/instructionWarning'
 import StatusBadge from '../StatusBadge'
 import DocumentForm, { type Marks } from './DocumentForm'
 import { DuplicatePanel, IssuesPanel } from './DocumentPanels'
 import DocumentReadOnly from './DocumentReadOnly'
+import InstructionCheck from './InstructionCheck'
 
 function Header({ doc }: { doc: DocumentDetail }) {
   return (
@@ -51,6 +53,7 @@ export default function DocumentReview({ doc }: { doc: DocumentDetail }) {
   const [form, setForm] = useState<FormValues>(saved)
   const [asking, setAsking] = useState(false) // the in-page "Are you sure?" is open
   const [notice, setNotice] = useState<string | null>(null)
+  const [checkedValues, setCheckedValues] = useState<string | null>(null) // the values the user ticked "I checked the original" for
   const save = useSaveDocument(doc.id)
   const confirm = useConfirmDocument(doc.id)
 
@@ -72,10 +75,14 @@ export default function DocumentReview({ doc }: { doc: DocumentDetail }) {
 
   // --- Confirm is allowed only when nothing stands in the way ---
   const errorCount = doc.issues.filter((issue) => issue.severity === 'error').length
+  const flagged = instructionWarnings(doc.issues)
+  const values = JSON.stringify(doc.data)
+  const acknowledged = flagged.length > 0 && checkedValues === values // a changed value unticks the box
   const blockers: string[] = []
   if (doc.duplicate?.kind === 'exact') blockers.push(`This is an exact duplicate of document #${doc.duplicate.document_id}, so it cannot be confirmed.`)
   if (errorCount > 0) blockers.push(`Fix the ${noun(errorCount, 'error')} listed above, then save.`)
   if (dirty) blockers.push('Save your changes first.')
+  if (flagged.length > 0 && !acknowledged) blockers.push('Check the original document and tick the box above.')
   const canConfirm = blockers.length === 0 && !save.isPending && !confirm.isPending
   const showSure = asking && canConfirm
 
@@ -93,7 +100,7 @@ export default function DocumentReview({ doc }: { doc: DocumentDetail }) {
 
   function onConfirm() {
     setNotice(null)
-    confirm.mutate(undefined, {
+    confirm.mutate(acknowledged, {
       onSuccess: () => {
         setAsking(false)
         setNotice('Document confirmed. It can no longer be edited.')
@@ -158,6 +165,11 @@ export default function DocumentReview({ doc }: { doc: DocumentDetail }) {
 
       {!locked && (
         <section aria-label="Confirm" className="rounded border border-slate-200 bg-white p-4">
+          {flagged.length > 0 && (
+            <div className="mb-3">
+              <InstructionCheck documentId={doc.id} warnings={flagged} checked={acknowledged} onChange={(checked) => setCheckedValues(checked ? values : null)} />
+            </div>
+          )}
           <button type="button" onClick={() => setAsking(true)} disabled={!canConfirm} aria-describedby="confirm-blockers" className="rounded bg-green-700 px-4 py-1.5 text-sm text-white hover:bg-green-800 disabled:opacity-40">
             Confirm
           </button>

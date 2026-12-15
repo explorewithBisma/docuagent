@@ -73,9 +73,10 @@ def update_document(document_id: int, patch: dict[str, Any] = Body(...), session
 @router.post("/{document_id}/confirm", response_model=DocumentOut)
 def confirm_document(document_id: int, body: ConfirmRequest = ConfirmRequest(), session: Session = Depends(get_db),
                      settings: Settings = Depends(get_settings)) -> DocumentOut:
-    """Save the document (draft -> confirmed). Blocked for an exact duplicate; blocked by errors unless override_issues is true."""
+    """Save the document (draft -> confirmed). Blocked for an exact duplicate; blocked by errors unless override_issues is true,
+    and by an instruction-like-text warning unless acknowledge_instruction_warning is true."""
     try:
         doc = service.get_or_404(session, document_id)
-        return service.to_out(service.confirm(session, settings, doc, body.override_issues))
+        return service.to_out(service.confirm(session, settings, doc, body.override_issues, body.acknowledge_instruction_warning))
     except service.WorkflowError as error:
         _raise(error)

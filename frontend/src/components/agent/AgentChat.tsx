@@ -95,9 +95,9 @@ export default function AgentChat({ doc }: { doc: DocumentDetail }) {
     }
   }
 
-  function onApprove() {
+  function onApprove(acknowledged: boolean) {
     setOutcome(null)
-    approve.mutate(undefined, {
+    approve.mutate(acknowledged, {
       onSuccess: (done) => setOutcome({ tone: 'success', title: done.message }),
       onError: (error) =>
         setOutcome(

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from backend.agent.chat import handle_chat
 from backend.agent.llm import AgentLLM, build_agent_llm
-from backend.agent.schemas import ApproveResponse, ChatMessageOut, ChatRequest, ChatResponse, PendingAction, RejectResponse, SessionOut
+from backend.agent.schemas import ApproveRequest, ApproveResponse, ChatMessageOut, ChatRequest, ChatResponse, PendingAction, RejectResponse, SessionOut
 from backend.api.documents import get_extractor
 from backend.config import Settings, get_settings
 from backend.database import get_db
@@ -55,11 +55,11 @@ def get_session(session_id: str, db: Session = Depends(get_db)) -> SessionOut:
 
 
 @router.post("/sessions/{session_id}/approve", response_model=ApproveResponse)
-def approve(session_id: str, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)) -> ApproveResponse:
+def approve(session_id: str, body: ApproveRequest = ApproveRequest(), db: Session = Depends(get_db), settings: Settings = Depends(get_settings)) -> ApproveResponse:
     """The user clicked Approve & Save."""
     try:
         chat = agent_sessions.get_or_404(db, session_id)
-        doc = agent_sessions.approve(db, settings, chat)
+        doc = agent_sessions.approve(db, settings, chat, body.acknowledge_instruction_warning)
         return ApproveResponse(document=docs.to_out(doc), message=f"Document {doc.id} saved.")
     except docs.WorkflowError as error:
         _raise(error)

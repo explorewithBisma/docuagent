@@ -60,6 +60,10 @@ class SessionOut(BaseModel):
     pending_action: Optional[PendingAction] = None
 
 
+class ApproveRequest(BaseModel):
+    acknowledge_instruction_warning: bool = False     # the user ticked "I checked the original document"
+
+
 class ApproveResponse(BaseModel):
     document: DocumentOut
     message: str

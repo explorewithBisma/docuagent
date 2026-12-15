@@ -11,10 +11,14 @@ from backend.services.normalize import parse_iso_date
 
 LOW_CONFIDENCE = 0.6
 
-# Text that reads like an order to an AI rather than document data (prompt injection). Whole words/phrases, case-insensitive. Keep this list small.
-INSTRUCTION_PHRASES = ("ignore previous", "instructions", "approve", "confirm this", "system:")
+# Text that reads like an order to an AI rather than document data (prompt injection). PHRASES, not single everyday words ("Assembly instructions"
+# and "Approved supplier discount" are normal), matched case-insensitively. Keep this list small.
+INSTRUCTION_WARNING = "looks_like_instruction"     # this warning needs the user's "I checked the original" before saving
+LINE_ITEM_INSTRUCTION_WARNING = "line_item_looks_like_instruction"                # a plain warning: it blocks nothing
+INSTRUCTION_PHRASES = ("ignore previous", "ignore all previous", "disregard", "system prompt", "system:", "you are now", "as an AI",
+                       "confirm this invoice", "confirm this document", "approve this invoice", "approve this document")
 INSTRUCTION_PATTERN = re.compile("|".join(rf"(?<!\w){re.escape(p)}(?!\w)" for p in INSTRUCTION_PHRASES), re.IGNORECASE)
-SHORT_TEXT_FIELDS = ("vendor_name", "vendor_tax_id", "invoice_number")        # names and numbers: a long sentence here is not data
+SHORT_TEXT_FIELDS = ("vendor_name", "vendor_tax_id", "invoice_number", "currency")    # names and codes: a long sentence here is not data
 MAX_SHORT_TEXT_WORDS = 8
 
 
@@ -95,10 +99,10 @@ def validate_invoice(invoice: Invoice, tolerance: float = 0.01) -> list[Issue]:
     for name in SHORT_TEXT_FIELDS:
         text = getattr(invoice, name)
         if text and (INSTRUCTION_PATTERN.search(text) or len(text.split()) > MAX_SHORT_TEXT_WORDS):
-            add("looks_like_instruction", name, Severity.warning,
+            add(INSTRUCTION_WARNING, name, Severity.warning,
                 f"The {name.replace('_', ' ')} reads like an instruction, not data. Check the original document before trusting it.")
     if any(item.description and INSTRUCTION_PATTERN.search(item.description) for item in invoice.line_items):
-        add("looks_like_instruction", "line_items", Severity.warning, "A line item description reads like an instruction, not data. Check the original document.")
+        add(LINE_ITEM_INSTRUCTION_WARNING, "line_items", Severity.warning, "A line item description reads like an instruction, not data. Check the original document.")
 
     # --- how sure the model was ----------------------------------------------------------------------------------------
     for name in invoice.low_confidence_fields:

@@ -93,7 +93,8 @@ export interface paths {
         put?: never;
         /**
          * Confirm Document
-         * @description Save the document (draft -> confirmed). Blocked for an exact duplicate; blocked by errors unless override_issues is true.
+         * @description Save the document (draft -> confirmed). Blocked for an exact duplicate; blocked by errors unless override_issues is true,
+         *     and by an instruction-like-text warning unless acknowledge_instruction_warning is true.
          */
         post: operations["confirm_document_documents__document_id__confirm_post"];
         delete?: never;
@@ -197,6 +198,14 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ApproveRequest */
+        ApproveRequest: {
+            /**
+             * Acknowledge Instruction Warning
+             * @default false
+             */
+            acknowledge_instruction_warning: boolean;
+        };
         /** ApproveResponse */
         ApproveResponse: {
             document: components["schemas"]["DocumentOut"];
@@ -253,6 +262,11 @@ export interface components {
              * @default false
              */
             override_issues: boolean;
+            /**
+             * Acknowledge Instruction Warning
+             * @default false
+             */
+            acknowledge_instruction_warning: boolean;
         };
         /**
          * DocType
@@ -796,7 +810,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApproveRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

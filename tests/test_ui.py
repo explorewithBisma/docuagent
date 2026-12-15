@@ -52,3 +52,28 @@ def test_the_page_shows_the_too_long_message_and_no_document():
         app.session_state["notice"] = ("error", TOO_LONG)
         app.run()
     assert any(TOO_LONG in e.value for e in app.error)
+
+
+def test_the_review_page_needs_the_checkbox_before_confirming_instruction_like_text():
+    document = {"id": 7, "status": "draft", "filename": "a.pdf", "provider": "fake", "duplicate": None, "data": {"vendor_name": "Acme"},
+                "issues": [{"code": "looks_like_instruction", "field": "vendor_name", "severity": "warning", "message": "The vendor name reads like an instruction."}]}
+    sent = []
+
+    def request(method, url, **kwargs):
+        if method in ("PATCH", "POST") and "/documents/7" in url:
+            sent.append(kwargs.get("json"))
+            return httpx.Response(200, json=document, request=httpx.Request(method, url))
+        return fake_request(method, url, **kwargs)
+
+    def confirm_button(app):
+        return next(b for b in app.button if b.label == "Confirm & Save")
+
+    with patch("httpx.request", request):
+        app = AppTest.from_file(PAGE, default_timeout=30)
+        app.session_state["doc"] = document
+        app.run()
+        assert not app.exception and confirm_button(app).disabled
+        next(c for c in app.checkbox if c.label == "I checked the original document").check().run()
+        assert not confirm_button(app).disabled
+        confirm_button(app).click().run()
+    assert sent[-1] == {"override_issues": False, "acknowledge_instruction_warning": True}

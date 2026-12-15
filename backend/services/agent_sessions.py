@@ -76,7 +76,7 @@ def _clear(db: Session, chat: ChatSession, note: str) -> None:
     db.commit()
 
 
-def approve(db: Session, settings: Settings, chat: ChatSession) -> Document:
+def approve(db: Session, settings: Settings, chat: ChatSession, acknowledged_instructions: bool = False) -> Document:
     """The user clicked Approve & Save. Re-checks the fields hash, then runs the normal confirm step (same code as POST /documents/{id}/confirm)."""
     pending = chat.pending_action
     if not pending:
@@ -94,8 +94,11 @@ def approve(db: Session, settings: Settings, chat: ChatSession) -> Document:
         _clear(db, chat, f"Approval refused: document {number} changed after the save request. Approval must be requested again.")
         raise docs.WorkflowError(409, {"message": f"Document {number} changed after the save was requested, so the approval was refused. "
                                                   "Approval must be requested again: ask the agent to request it.", "stale": True})
+    docs.refresh(db, settings, doc)
+    if docs.needs_acknowledgement(doc) and not acknowledged_instructions:
+        raise docs.acknowledgement_error(doc)             # the request stays: the user only has to check the original and tick the box
     try:
-        docs.confirm(db, settings, doc, override_issues=bool(pending.get("save_anyway")))
+        docs.confirm(db, settings, doc, override_issues=bool(pending.get("save_anyway")), acknowledged_instructions=acknowledged_instructions)
     except docs.WorkflowError as error:
         detail = error.detail.get("message") if isinstance(error.detail, dict) else str(error.detail)
         _clear(db, chat, f"Approval failed: {detail}")

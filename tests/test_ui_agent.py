@@ -128,3 +128,14 @@ def test_typing_a_message_sends_it_to_the_agent_and_loading_the_page_does_not(mo
     app.chat_input[0].set_value("invoice number is INV-2231").run()
     sent = [body for _, p, body in backend.calls if p == "/agent/chat"]
     assert len(sent) == 1 and sent[0]["message"] == "invoice number is INV-2231" and sent[0]["document_id"] == 7
+
+
+def test_instruction_like_text_needs_the_checkbox_before_approve(monkeypatch):
+    backend = FakeBackend()
+    backend.issues = [{"code": "looks_like_instruction", "field": "vendor_name", "severity": "warning", "message": "The vendor name reads like an instruction."}]
+    app = run(backend, monkeypatch)
+    assert buttons(app)["Approve & Save"].disabled
+    app.checkbox[0].check().run()
+    assert not buttons(app)["Approve & Save"].disabled
+    buttons(app)["Approve & Save"].click().run()
+    assert [body for m, p, body in backend.calls if p.endswith("/approve")] == [{"acknowledge_instruction_warning": True}]

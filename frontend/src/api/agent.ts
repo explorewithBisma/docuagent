@@ -67,7 +67,8 @@ export function useApprove(documentId: number) {
   const queryClient = useQueryClient()
   const refresh = useRefreshEverything(documentId)
   return useMutation({
-    mutationFn: () => apiPost('/agent/sessions/{session_id}/approve', { params: { session_id: sessionIdFor(documentId) } }),
+    mutationFn: (acknowledged: boolean) =>
+      apiPost('/agent/sessions/{session_id}/approve', { params: { session_id: sessionIdFor(documentId) }, body: { acknowledge_instruction_warning: acknowledged } }),
     onSuccess: ({ document }) => queryClient.setQueryData(documentKey(documentId), document),
     onSettled: refresh, // a refusal also changes things on the server (the request is cleared and a note is added)
   })

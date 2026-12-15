@@ -86,6 +86,8 @@ class AgentBackend {
   }
 }
 
+const FLAG: Issue = { code: 'looks_like_instruction', field: 'vendor_name', severity: 'warning', message: 'The vendor name reads like an instruction, not data.' }
+
 async function open(backend: AgentBackend, url = '/agent?document=5') {
   const app = renderApp(url)
   await screen.findByRole('region', { name: 'Document' })
@@ -694,5 +696,37 @@ describe('Agent page', () => {
       expect(Object.keys(files).length).toBeGreaterThanOrEqual(5)
       for (const [name, source] of Object.entries(files)) expect(source, name).not.toContain('dangerouslySetInnerHTML')
     })
+  })
+})
+
+describe('Agent page: a save request for a document with instruction-like text', () => {
+  const box = () => screen.getByRole('checkbox', { name: 'I checked the original document' })
+  const approveButton = () => screen.getByRole('button', { name: 'Approve & Save' })
+
+  it('keeps Approve & Save off until the box is ticked, then sends the tick; Reject needs no tick', async () => {
+    const backend = new AgentBackend()
+    backend.doc = makeDoc({ issues: [FLAG] })
+    withSaveRequest(backend)
+    const { user } = await open(backend)
+    const card = await screen.findByRole('region', { name: 'Save request' })
+
+    expect(within(card).getByRole('group', { name: 'Instruction-like text' })).toHaveTextContent('reads like an instruction')
+    expect(approveButton()).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeEnabled()
+
+    await user.click(box())
+    await user.click(approveButton())
+    await screen.findByText('Document 5 saved.')
+    expect(backend.only('POST', '/agent/sessions/doc-5/approve').map((c) => c.body)).toEqual([{ acknowledge_instruction_warning: true }])
+  })
+
+  it('shows no box for other warnings', async () => {
+    const backend = new AgentBackend()
+    backend.doc = makeDoc({ issues: [VENDOR_WARNING] })
+    withSaveRequest(backend)
+    await open(backend)
+    await screen.findByRole('region', { name: 'Save request' })
+    expect(screen.queryByRole('checkbox', { name: 'I checked the original document' })).not.toBeInTheDocument()
+    expect(approveButton()).toBeEnabled()
   })
 })

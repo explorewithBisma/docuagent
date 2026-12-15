@@ -136,6 +136,11 @@ with review_tab:
             errors = [i for i in doc["issues"] if i["severity"] == "error"]
             exact_duplicate = bool(doc.get("duplicate")) and doc["duplicate"]["kind"] == "exact"
             override = st.checkbox("Save anyway, even though the errors above are still there", key=f"override_{key}") if errors else False
+            flagged = [i["message"] for i in doc["issues"] if i["code"] == "looks_like_instruction"]
+            checked = False
+            if flagged:
+                st.error("**Text in this document reads like an instruction.** " + " ".join(flagged))
+                checked = st.checkbox("I checked the original document", key=f"ack_{key}_{hash(str(doc['data']))}")
             save_col, confirm_col, _ = st.columns([1, 1, 3])
             try:
                 if save_col.button("Save changes (check again)"):
@@ -144,12 +149,12 @@ with review_tab:
                         st.session_state.doc = response.json()
                         st.rerun()
                     st.error(error_text(response))
-                if confirm_col.button("Confirm & Save", type="primary", disabled=exact_duplicate or (bool(errors) and not override)):
+                if confirm_col.button("Confirm & Save", type="primary", disabled=exact_duplicate or (bool(errors) and not override) or (bool(flagged) and not checked)):
                     patched = call_api("PATCH", f"/documents/{key}", json=collect_form(doc))          # keep the user's edits
                     if patched.status_code != 200:
                         st.error(error_text(patched))
                     else:
-                        response = call_api("POST", f"/documents/{key}/confirm", json={"override_issues": bool(override)})
+                        response = call_api("POST", f"/documents/{key}/confirm", json={"override_issues": bool(override), "acknowledge_instruction_warning": checked})
                         if response.status_code == 200:
                             st.session_state.doc = response.json()
                             st.session_state.notice = ("success", f"Saved as document #{key}.")

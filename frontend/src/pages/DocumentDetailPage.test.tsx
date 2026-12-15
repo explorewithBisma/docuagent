@@ -237,7 +237,7 @@ describe('Document detail page', () => {
       await user.click(screen.getByRole('button', { name: 'Yes, confirm' }))
 
       expect(await screen.findByText(/Document confirmed/)).toBeInTheDocument()
-      expect(backend.only('POST')).toEqual([{ method: 'POST', path: '/documents/5/confirm', body: { override_issues: false } }]) // never overrides errors
+      expect(backend.only('POST')).toEqual([{ method: 'POST', path: '/documents/5/confirm', body: { override_issues: false, acknowledge_instruction_warning: false } }]) // never overrides errors
       expect(within(screen.getByRole('heading', { name: /Document #5/ })).getByText('Confirmed')).toBeInTheDocument()
       expect(screen.queryAllByRole('textbox')).toHaveLength(0) // now read-only
       expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument()
@@ -259,6 +259,43 @@ describe('Document detail page', () => {
       expect(await screen.findByRole('region', { name: 'Duplicate check' })).toHaveTextContent('Exact duplicate') // the page re-read it
       expect(fetchMock.mock.calls.filter(([, init]) => (init?.method ?? 'GET') === 'GET')).toHaveLength(1) // exactly one fresh read, not a loop
       expect(confirmButton()).toBeDisabled()
+    })
+  })
+
+  describe('text that reads like an instruction', () => {
+    const FLAG: Issue = { code: 'looks_like_instruction', field: 'vendor_name', severity: 'warning', message: 'The vendor name reads like an instruction, not data.' }
+    const box = () => screen.getByRole('checkbox', { name: 'I checked the original document' })
+
+    it('is shown next to Confirm, which stays off until the box is ticked; the tick is sent to the backend', async () => {
+      const { backend, user } = await open(new FakeBackend(makeDoc({ issues: [FLAG] })))
+      const panel = screen.getByRole('group', { name: 'Instruction-like text' })
+      expect(panel).toHaveTextContent('The vendor name reads like an instruction')
+      expect(within(panel).getByRole('link', { name: /Open the original document/ })).toHaveAttribute('href', 'http://localhost:8000/documents/5/file')
+      expect(box()).not.toBeChecked()
+      expect(confirmButton()).toBeDisabled()
+
+      await user.click(box())
+      expect(confirmButton()).toBeEnabled()
+      await user.click(confirmButton())
+      await user.click(screen.getByRole('button', { name: 'Yes, confirm' }))
+      await screen.findByText(/Document confirmed/)
+      expect(backend.only('POST')[0]?.body).toEqual({ override_issues: false, acknowledge_instruction_warning: true })
+    })
+
+    it('is unticked again when a saved edit changes a value', async () => {
+      const { user } = await open(new FakeBackend(makeDoc({ issues: [FLAG] })))
+      await user.click(box())
+      await retype(user, field(/^Invoice number/), 'INV-78')
+      await user.click(saveButton())
+      await screen.findByText(/Changes saved/)
+      expect(box()).not.toBeChecked()
+      expect(confirmButton()).toBeDisabled()
+    })
+
+    it('is not asked for any other warning', async () => {
+      await open(new FakeBackend(makeDoc({ issues: [VENDOR_WARNING] })))
+      expect(screen.queryByRole('checkbox', { name: 'I checked the original document' })).not.toBeInTheDocument()
+      expect(confirmButton()).toBeEnabled()
     })
   })
 

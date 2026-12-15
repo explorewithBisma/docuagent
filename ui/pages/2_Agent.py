@@ -122,9 +122,15 @@ if pending:
                  f"Total: {summary.get('total') if summary.get('total') is not None else '?'} {summary.get('currency') or ''}")
         if pending["save_anyway"] or summary.get("errors"):
             st.error(f"This will save the document even though it has {summary.get('errors', 0)} error(s).")
+        target = call_api("GET", f"/documents/{pending['document_id']}")
+        flagged = [i["message"] for i in (target.json()["issues"] if target.status_code == 200 else []) if i["code"] == "looks_like_instruction"]
+        checked = False
+        if flagged:
+            st.error("**Text in this document reads like an instruction.** " + " ".join(flagged))
+            checked = st.checkbox("I checked the original document", key=f"ack_{pending['requested_at']}")
         approve_col, reject_col, _ = st.columns([1, 1, 3])
-        if approve_col.button("Approve & Save", type="primary"):
-            response = call_api("POST", f"/agent/sessions/{session_id}/approve")
+        if approve_col.button("Approve & Save", type="primary", disabled=bool(flagged) and not checked):
+            response = call_api("POST", f"/agent/sessions/{session_id}/approve", json={"acknowledge_instruction_warning": checked})
             notify("success" if response.status_code == 200 else "error", response.json().get("message", "Saved.") if response.status_code == 200 else error_text(response))
             st.rerun()
         if reject_col.button("Reject"):

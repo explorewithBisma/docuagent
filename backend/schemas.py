@@ -140,3 +140,4 @@ class HealthResponse(BaseModel):
 
 class ConfirmRequest(BaseModel):
     override_issues: bool = False   # confirm even though the document still has error-level issues
+    acknowledge_instruction_warning: bool = False   # "I checked the original document": required when text reads like an instruction

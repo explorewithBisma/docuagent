@@ -2,8 +2,8 @@
 
   upload  -> check type / size / pages -> same file before? (return it, no LLM call) -> LLM extraction -> validation -> duplicate check -> draft
   patch   -> the user fixes fields -> validation and duplicate check run again
-  confirm -> blocked by an exact duplicate (always) or by error-level issues (unless overridden) -> status "confirmed"
-             (and every chat's waiting save request for this document is closed)
+  confirm -> blocked by an exact duplicate (always), by error-level issues (unless overridden) or by an instruction-like-text warning the user
+             has not acknowledged -> status "confirmed" (and every chat's waiting save request for this document is closed)
 """
 
 from dataclasses import dataclass
@@ -21,7 +21,7 @@ from backend.schemas import (DocumentOut, DocumentStatus, DocumentSummary, Dupli
 from backend.services.duplicates import find_duplicate
 from backend.services.files import SourceFile, UnreadableFile, count_pages, detect_file_type, sha256_hex
 from backend.services.normalize import normalize_invoice_number, normalize_vendor
-from backend.services.validation import has_errors, validate_invoice
+from backend.services.validation import INSTRUCTION_WARNING, has_errors, validate_invoice
 
 
 class WorkflowError(Exception):
@@ -145,6 +145,15 @@ def apply_patch(session: Session, settings: Settings, doc: Document, patch: dict
     return doc
 
 
+def needs_acknowledgement(doc: Document) -> bool:
+    return any(issue["code"] == INSTRUCTION_WARNING for issue in doc.issues or [])
+
+
+def acknowledgement_error(doc: Document) -> WorkflowError:
+    return WorkflowError(422, {"message": "Some text in this document reads like an instruction. Check the original document, then tick 'I checked the original document'.",
+                               "needs_acknowledgement": True, "issues": doc.issues})
+
+
 def _close_save_requests(session: Session, document_id: int) -> None:
     """A saved document cannot be waiting for approval anywhere, whichever route saved it."""
     for chat in session.scalars(select(ChatSession)):
@@ -152,7 +161,7 @@ def _close_save_requests(session: Session, document_id: int) -> None:
             chat.pending_action = None
 
 
-def confirm(session: Session, settings: Settings, doc: Document, override_issues: bool = False) -> Document:
+def confirm(session: Session, settings: Settings, doc: Document, override_issues: bool = False, acknowledged_instructions: bool = False) -> Document:
     if doc.status == "confirmed":
         raise WorkflowError(409, "This document is already confirmed.")
     invoice = Invoice.model_validate(doc.data)
@@ -165,6 +174,9 @@ def confirm(session: Session, settings: Settings, doc: Document, override_issues
     if has_errors(issues) and not override_issues:
         session.commit()
         raise WorkflowError(422, {"message": "The document still has errors. Fix them, or confirm anyway.", "issues": [i.model_dump(mode="json") for i in issues]})
+    if needs_acknowledgement(doc) and not acknowledged_instructions:      # "confirm anyway" for errors does not cover this
+        session.commit()
+        raise acknowledgement_error(doc)
     doc.status, doc.confirmed_at = "confirmed", utcnow()
     _close_save_requests(session, doc.id)
     session.commit()
