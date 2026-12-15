@@ -54,6 +54,7 @@ export default function DocumentReview({ doc }: { doc: DocumentDetail }) {
   const [asking, setAsking] = useState(false) // the in-page "Are you sure?" is open
   const [notice, setNotice] = useState<string | null>(null)
   const [checkedValues, setCheckedValues] = useState<string | null>(null) // the values the user ticked "I checked the original" for
+  const [overriddenFor, setOverriddenFor] = useState<string | null>(null) // the document and errors the user ticked "Save anyway" for
   const save = useSaveDocument(doc.id)
   const confirm = useConfirmDocument(doc.id)
 
@@ -74,13 +75,18 @@ export default function DocumentReview({ doc }: { doc: DocumentDetail }) {
   const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname)
 
   // --- Confirm is allowed only when nothing stands in the way ---
-  const errorCount = doc.issues.filter((issue) => issue.severity === 'error').length
+  const errorIssues = doc.issues.filter((issue) => issue.severity === 'error')
+  const errorCount = errorIssues.length
   const flagged = instructionWarnings(doc.issues)
   const values = JSON.stringify(doc.data)
   const acknowledged = flagged.length > 0 && checkedValues === values // a changed value unticks the box
+  // "Save anyway" belongs to THESE errors: when they change the tick is gone (another document is a new component: the page keys this one by document id).
+  // It never lifts the exact-duplicate or the instruction-text blocker.
+  const errorsKey = JSON.stringify(errorIssues.map(({ code, field, message }) => [code, field, message]))
+  const saveAnyway = errorCount > 0 && overriddenFor === errorsKey
   const blockers: string[] = []
   if (doc.duplicate?.kind === 'exact') blockers.push(`This is an exact duplicate of document #${doc.duplicate.document_id}, so it cannot be confirmed.`)
-  if (errorCount > 0) blockers.push(`Fix the ${noun(errorCount, 'error')} listed above, then save.`)
+  if (errorCount > 0 && !saveAnyway) blockers.push(`Fix the ${noun(errorCount, 'error')} listed above, then save, or tick "Save anyway" below.`)
   if (dirty) blockers.push('Save your changes first.')
   if (flagged.length > 0 && !acknowledged) blockers.push('Check the original document and tick the box above.')
   const canConfirm = blockers.length === 0 && !save.isPending && !confirm.isPending
@@ -100,7 +106,7 @@ export default function DocumentReview({ doc }: { doc: DocumentDetail }) {
 
   function onConfirm() {
     setNotice(null)
-    confirm.mutate(acknowledged, {
+    confirm.mutate({ acknowledged, saveAnyway }, {
       onSuccess: () => {
         setAsking(false)
         setNotice('Document confirmed. It can no longer be edited.')
@@ -173,6 +179,12 @@ export default function DocumentReview({ doc }: { doc: DocumentDetail }) {
           <button type="button" onClick={() => setAsking(true)} disabled={!canConfirm} aria-describedby="confirm-blockers" className="rounded bg-green-700 px-4 py-1.5 text-sm text-white hover:bg-green-800 disabled:opacity-40">
             Confirm
           </button>
+          {errorCount > 0 && (
+            <label className="mt-3 flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={saveAnyway} onChange={(event) => setOverriddenFor(event.target.checked ? errorsKey : null)} className="mt-0.5 h-4 w-4 shrink-0" />
+              Save anyway, even though the errors above are still there
+            </label>
+          )}
           {blockers.length > 0 && (
             <ul id="confirm-blockers" className="mt-2 list-disc pl-5 text-sm text-slate-600">
               {blockers.map((reason) => (
@@ -184,6 +196,18 @@ export default function DocumentReview({ doc }: { doc: DocumentDetail }) {
             <div role="alertdialog" aria-label="Are you sure?" className="mt-3 rounded border border-green-300 bg-green-50 p-3 text-sm text-green-900">
               <p className="font-medium">Are you sure?</p>
               <p className="mt-1">Confirming saves document #{doc.id}. A confirmed document can no longer be edited.</p>
+              {saveAnyway && (
+                <div className="mt-2 rounded border border-red-300 bg-red-50 p-2 text-red-900">
+                  <p className="font-medium">It will be saved with {noun(errorCount, 'error')}:</p>
+                  <ul className="mt-1 list-disc pl-5">
+                    {errorIssues.map((issue) => (
+                      <li key={`${issue.field}-${issue.message}`}>
+                        {issue.field}: {issue.message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <div className="mt-3 flex gap-3">
                 <button type="button" onClick={onConfirm} disabled={confirm.isPending} className="rounded bg-green-700 px-3 py-1 text-white hover:bg-green-800 disabled:opacity-50">
                   {confirm.isPending ? 'Confirming…' : 'Yes, confirm'}

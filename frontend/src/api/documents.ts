@@ -53,13 +53,22 @@ export function useSaveDocument(id: number) {
   })
 }
 
-/** POST /documents/{id}/confirm. Never overrides errors: the page only offers Confirm when there are none.
- *  `acknowledged` is true only when the user ticked "I checked the original document" (instruction-like text). */
+export interface ConfirmChoices {
+  /** true only when the user ticked "I checked the original document" (instruction-like text) */
+  acknowledged: boolean
+  /** true only when the user ticked "Save anyway" for the errors; it never covers an exact duplicate or the acknowledgement (the backend enforces both) */
+  saveAnyway: boolean
+}
+
+/** POST /documents/{id}/confirm, with exactly what the user ticked. */
 export function useConfirmDocument(id: number) {
   const { onChanged, onRefused } = useRefreshAfterChange(id)
   return useMutation({
-    mutationFn: (acknowledged: boolean) =>
-      apiPost('/documents/{document_id}/confirm', { params: { document_id: id }, body: { override_issues: false, acknowledge_instruction_warning: acknowledged } }),
+    mutationFn: ({ acknowledged, saveAnyway }: ConfirmChoices) =>
+      apiPost('/documents/{document_id}/confirm', {
+        params: { document_id: id },
+        body: { override_issues: saveAnyway, acknowledge_instruction_warning: acknowledged },
+      }),
     onSuccess: onChanged,
     onError: onRefused,
   })

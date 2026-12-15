@@ -850,6 +850,19 @@ def test_an_instruction_in_a_line_item_only_warns_and_needs_no_acknowledgement(c
     assert client.post(f"/documents/{document['id']}/confirm").status_code == 200
 
 
+def test_approving_a_save_anyway_request_still_needs_the_acknowledgement(client, agent, sample_files, fake_llm):
+    read_as(fake_llm, sample_files, vendor_name=INJECTION, subtotal=1.0)                    # an error (the lines no longer add up) AND instruction-like text
+    document = upload(client, sample_files["1_clean_invoice"])
+    assert {"looks_like_instruction"} <= {i["code"] for i in document["issues"]} and any(i["severity"] == "error" for i in document["issues"])
+    number = {"document_id": document["id"]}
+    agent.script = [calls(call("request_confirmation", {**number, "save_anyway": True})), say("Please approve.")]
+    assert chat(client, "Save it anyway", document_id=document["id"]).json()["pending_action"]["save_anyway"] is True
+    refused = client.post("/agent/sessions/s1/approve")
+    assert refused.status_code == 422 and refused.json()["detail"]["needs_acknowledgement"] is True
+    assert status(client, document["id"]) == "draft" and session(client)["pending_action"] is not None
+    assert client.post("/agent/sessions/s1/approve", json=ACK).json()["document"]["status"] == "confirmed"
+
+
 def test_other_warnings_need_no_acknowledgement(client, sample_files, fake_llm):
     read_as(fake_llm, sample_files, low_confidence_fields=["vendor_name"])
     document = upload(client, sample_files["1_clean_invoice"])

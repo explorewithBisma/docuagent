@@ -133,7 +133,7 @@ npm run dev          # http://localhost:5173
 | `/` | Checks that the backend is reachable |
 | `/upload` | Drag a file in or press **Choose file** (PDF, PNG or JPG, up to 10 MB, 5 pages). Choosing only selects it; the AI is called when you press **Upload**. A file uploaded before is recognised and linked, without an AI call |
 | `/documents` | All documents, filtered with `?status=draft\|confirmed` |
-| `/documents/:id` | Review: original file, errors and warnings, duplicate result, edit form with line items, **Save changes**, and **Confirm** (asks "Are you sure?"; off while there are errors, an exact duplicate, unsaved edits or an unticked instruction-like-text box). A confirmed document is read-only |
+| `/documents/:id` | Review: original file, errors and warnings, duplicate result, edit form with line items, **Save changes**, and **Confirm** (asks "Are you sure?"; off while there are errors, an exact duplicate, unsaved edits or an unticked instruction-like-text box; with errors, tick **Save anyway** to confirm anyway: "Are you sure?" then lists the errors; an exact duplicate and the instruction-text tick are never skipped). A confirmed document is read-only |
 | `/agent?document=<id>` | Chat about one document (also reached with **Ask the agent** on the review page). When the agent asks to save, the approval card appears with **Approve & Save** and **Reject** |
 
 | Command (in `frontend/`) | What it does |

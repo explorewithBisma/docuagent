@@ -23,6 +23,15 @@ const doc = {
   duplicate: { kind: 'possible', document_id: 3, reason: `Similar vendor and the same total. ${LONG}` },
   created_at: '2026-11-17T09:00:00Z', confirmed_at: null,
 }
+// the same document with two errors and no instruction-like text: the "Save anyway" screens
+const errorDoc = {
+  ...doc,
+  issues: [
+    { code: 'total_mismatch', field: 'total', severity: 'error', message: `Subtotal 500.00 + tax 50.00 = 550.00, but the total says 560.00. ${LONG}` },
+    { code: 'missing_invoice_date', field: 'invoice_date', severity: 'error', message: 'The invoice date is missing.' },
+  ],
+  duplicate: null,
+}
 const list = [
   { id: 5, status: 'draft', filename: `${LONG}.pdf`, vendor_name: `${HTML} ${LONG}`, invoice_number: LONG, issue_count: 1, created_at: '2026-11-17T09:00:00Z' },
   { id: 3, status: 'confirmed', filename: 'b.pdf', vendor_name: 'Old', invoice_number: 'S-1', issue_count: 0, created_at: '2026-11-10T09:00:00Z' },
@@ -54,10 +63,20 @@ async function tickThen(page, label) {
   expect(!(await disabled(page, label)), `"${label}" to be enabled after the tick`)
 }
 
+/** Confirm is off, ticking "Save anyway" turns it on, and pressing it opens "Are you sure?" listing the errors. (Nothing is sent: "Yes, confirm" is not pressed.) */
+async function saveAnyway(page) {
+  expect(await disabled(page, 'Confirm'), '"Confirm" to be disabled before "Save anyway" is ticked')
+  await page.click('input[type=checkbox]')
+  expect(!(await disabled(page, 'Confirm')), '"Confirm" to be enabled after "Save anyway" is ticked')
+  await (await button(page, 'Confirm')).click()
+  await page.waitForFunction(() => document.body.innerText.includes('It will be saved with 2 errors'), { timeout: 3000 })
+}
+
 const scenarios = [
   { name: 'documents list', url: '/documents', shows: 'Old' },
   { name: 'upload', url: '/upload', shows: 'Choose file' },
   { name: 'review page, tick before Confirm', url: '/documents/5', shows: 'I checked the original document', after: (p) => tickThen(p, 'Confirm') },
+  { name: 'review page, save anyway with errors', url: '/documents/5', shows: 'Save anyway, even though the errors above are still there', doc: errorDoc, after: saveAnyway },
   { name: 'agent, nothing chosen', url: '/agent', shows: 'Document' },
   { name: 'agent history', url: '/agent?document=5', shows: 'Issues found', after: (p) => p.evaluate(() => document.querySelectorAll('details').forEach((d) => (d.open = true))) },
   { name: 'agent save request, tick before Approve', url: '/agent?document=5', shows: 'asks you to save', pending, after: (p) => tickThen(p, 'Approve & Save') },
@@ -89,7 +108,7 @@ try {
         mock: (req, url, ctx) => {
           const path = url.pathname
           if (path === '/documents') ctx.respond(req, 200, list)
-          else if (path === '/documents/5') ctx.respond(req, 200, doc)
+          else if (path === '/documents/5') ctx.respond(req, 200, scenario.doc ?? doc)
           else if (path === '/agent/sessions/doc-5') ctx.respond(req, 200, { session_id: 'doc-5', document_id: 5, messages, pending_action: scenario.pending ?? null })
           else if (path === '/agent/chat' && scenario.chat === 'hold') ctx.hold(req)
           else if (path === '/agent/chat' && scenario.chat === '503') ctx.respond(req, 503, { detail: { message: 'The model is busy.', errors: [`429 ${LONG}`] } })

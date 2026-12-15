@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { Issue } from '../api/documents'
@@ -202,7 +202,7 @@ describe('Document detail page', () => {
     it('is blocked while the document has errors, and says why', async () => {
       await open(new FakeBackend(makeDoc({ issues: [TOTAL_ERROR] })))
       expect(confirmButton()).toBeDisabled()
-      expect(screen.getByText('Fix the 1 error listed above, then save.')).toBeInTheDocument()
+      expect(screen.getByText('Fix the 1 error listed above, then save, or tick "Save anyway" below.')).toBeInTheDocument()
     })
 
     it('is blocked by unsaved edits until they are saved', async () => {
@@ -237,7 +237,7 @@ describe('Document detail page', () => {
       await user.click(screen.getByRole('button', { name: 'Yes, confirm' }))
 
       expect(await screen.findByText(/Document confirmed/)).toBeInTheDocument()
-      expect(backend.only('POST')).toEqual([{ method: 'POST', path: '/documents/5/confirm', body: { override_issues: false, acknowledge_instruction_warning: false } }]) // never overrides errors
+      expect(backend.only('POST')).toEqual([{ method: 'POST', path: '/documents/5/confirm', body: { override_issues: false, acknowledge_instruction_warning: false } }]) // nothing was overridden
       expect(within(screen.getByRole('heading', { name: /Document #5/ })).getByText('Confirmed')).toBeInTheDocument()
       expect(screen.queryAllByRole('textbox')).toHaveLength(0) // now read-only
       expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument()
@@ -296,6 +296,135 @@ describe('Document detail page', () => {
       await open(new FakeBackend(makeDoc({ issues: [VENDOR_WARNING] })))
       expect(screen.queryByRole('checkbox', { name: 'I checked the original document' })).not.toBeInTheDocument()
       expect(confirmButton()).toBeEnabled()
+    })
+  })
+
+  describe('Save anyway (errors)', () => {
+    const FLAG: Issue = { code: 'looks_like_instruction', field: 'vendor_name', severity: 'warning', message: 'The vendor name reads like an instruction, not data.' }
+    const OTHER_ERROR: Issue = { code: 'missing_invoice_date', field: 'invoice_date', severity: 'error', message: 'The invoice date is missing.' }
+    const anyway = () => screen.getByRole('checkbox', { name: 'Save anyway, even though the errors above are still there' })
+    const NAME = { name: 'Save anyway, even though the errors above are still there' }
+
+    it('is not offered when there are no errors (a warning alone does not need it)', async () => {
+      await open(new FakeBackend())
+      expect(screen.queryByRole('checkbox', NAME)).not.toBeInTheDocument()
+      cleanup()
+      await open(new FakeBackend(makeDoc({ issues: [VENDOR_WARNING] })))
+      expect(screen.queryByRole('checkbox', NAME)).not.toBeInTheDocument()
+    })
+
+    it('is offered under Confirm when there are errors, unticked, with Confirm off; ticking enables Confirm and unticking turns it off again', async () => {
+      const { user } = await open(new FakeBackend(makeDoc({ issues: [TOTAL_ERROR] })))
+      expect(anyway()).not.toBeChecked()
+      expect(confirmButton()).toBeDisabled()
+      expect(confirmButton().compareDocumentPosition(anyway()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy() // the box comes after the button
+
+      await user.click(anyway())
+      expect(confirmButton()).toBeEnabled()
+      expect(screen.queryByText(/Fix the 1 error/)).not.toBeInTheDocument()
+
+      await user.click(anyway())
+      expect(confirmButton()).toBeDisabled()
+      expect(screen.getByText(/Fix the 1 error/)).toBeInTheDocument()
+    })
+
+    it('says in "Are you sure?" that it will be saved with the errors, lists them, and sends override_issues: true', async () => {
+      const { backend, user } = await open(new FakeBackend(makeDoc({ issues: [TOTAL_ERROR, OTHER_ERROR] })))
+      await user.click(anyway())
+      await user.click(confirmButton())
+      const sure = screen.getByRole('alertdialog', { name: 'Are you sure?' })
+      expect(sure).toHaveTextContent('It will be saved with 2 errors:')
+      expect(sure).toHaveTextContent('total: Subtotal 500.00 + tax 50.00 = 550.00')
+      expect(sure).toHaveTextContent('invoice_date: The invoice date is missing.')
+      expect(backend.only('POST')).toHaveLength(0) // still nothing sent
+
+      await user.click(within(sure).getByRole('button', { name: 'Yes, confirm' }))
+      await screen.findByText(/Document confirmed/)
+      expect(backend.only('POST')).toEqual([{ method: 'POST', path: '/documents/5/confirm', body: { override_issues: true, acknowledge_instruction_warning: false } }])
+    })
+
+    it('does not mention errors in "Are you sure?" when there are none, and then sends override_issues: false', async () => {
+      const { backend, user } = await open(new FakeBackend())
+      await user.click(confirmButton())
+      expect(screen.getByRole('alertdialog', { name: 'Are you sure?' })).not.toHaveTextContent('It will be saved with')
+      await user.click(screen.getByRole('button', { name: 'Yes, confirm' }))
+      await screen.findByText(/Document confirmed/)
+      expect(backend.only('POST')[0]?.body).toEqual({ override_issues: false, acknowledge_instruction_warning: false })
+    })
+
+    it('is unticked again when the errors change after a save, and kept when a save leaves the errors as they were', async () => {
+      const backend = new FakeBackend(makeDoc({ issues: [TOTAL_ERROR] }))
+      const { user } = await open(backend)
+      backend.onPatch = (body, doc) => ({ ...doc, data: { ...doc.data, ...body }, issues: body.invoice_number === 'INV-78' ? [TOTAL_ERROR, OTHER_ERROR] : doc.issues })
+      await user.click(anyway())
+
+      await retype(user, field(/^Vendor name/), 'Someone Else') // the errors stay the same
+      await user.click(saveButton())
+      await screen.findByText(/Changes saved/)
+      expect(anyway()).toBeChecked()
+      expect(confirmButton()).toBeEnabled()
+
+      await retype(user, field(/^Invoice number/), 'INV-78') // now there is a second error
+      await user.click(saveButton())
+      await waitFor(() => expect(screen.getByRole('region', { name: 'Errors' })).toHaveTextContent('Errors (2)'))
+      expect(anyway()).not.toBeChecked()
+      expect(confirmButton()).toBeDisabled()
+    })
+
+    it('is unticked on another document that has the same errors', async () => {
+      const second = makeDoc({ id: 6, issues: [TOTAL_ERROR] })
+      mockFetch((url) => json(url.pathname === '/documents/6' ? second : makeDoc({ issues: [TOTAL_ERROR] })))
+      const app = renderApp('/documents/5')
+      app.queryClient.setQueryData(['document', 6], second) // already cached: moving there shows it at once, with no loading screen in between
+      await screen.findByRole('heading', { name: /Document #5/ })
+      const user = userEvent.setup()
+      await user.click(anyway())
+      expect(confirmButton()).toBeEnabled()
+
+      await app.router.navigate('/documents/6')
+      await screen.findByRole('heading', { name: /Document #6/ })
+      expect(anyway()).not.toBeChecked()
+      expect(confirmButton()).toBeDisabled()
+    })
+
+    it('never overrides an exact duplicate: Confirm stays off and the reason is shown', async () => {
+      const duplicate = { kind: 'exact' as const, document_id: 2, reason: 'Duplicate of #2.' }
+      const { backend, user } = await open(new FakeBackend(makeDoc({ issues: [TOTAL_ERROR], duplicate })))
+      await user.click(anyway())
+      expect(confirmButton()).toBeDisabled()
+      expect(screen.getByText(/This is an exact duplicate of document #2/)).toBeInTheDocument()
+      await user.click(confirmButton())
+      expect(screen.queryByRole('alertdialog', { name: 'Are you sure?' })).not.toBeInTheDocument()
+      expect(backend.only('POST')).toHaveLength(0)
+    })
+
+    it('does not replace the instruction-text tick: both are needed, and both are sent', async () => {
+      const { backend, user } = await open(new FakeBackend(makeDoc({ issues: [TOTAL_ERROR, FLAG] })))
+      await user.click(anyway())
+      expect(confirmButton()).toBeDisabled() // "Save anyway" alone is not enough
+      expect(screen.getByText('Check the original document and tick the box above.')).toBeInTheDocument()
+
+      await user.click(screen.getByRole('checkbox', { name: 'I checked the original document' }))
+      expect(confirmButton()).toBeEnabled()
+      await user.click(confirmButton())
+      await user.click(screen.getByRole('button', { name: 'Yes, confirm' }))
+      await screen.findByText(/Document confirmed/)
+      expect(backend.only('POST')[0]?.body).toEqual({ override_issues: true, acknowledge_instruction_warning: true })
+    })
+
+    it('the instruction-text tick alone does not allow saving with errors', async () => {
+      const { user } = await open(new FakeBackend(makeDoc({ issues: [TOTAL_ERROR, FLAG] })))
+      await user.click(screen.getByRole('checkbox', { name: 'I checked the original document' }))
+      expect(confirmButton()).toBeDisabled()
+    })
+
+    it('shows the backend message when the backend still refuses (e.g. the instruction tick is missing there)', async () => {
+      const { user } = await open(new FakeBackend(makeDoc({ issues: [TOTAL_ERROR] })))
+      mockFetch((_url, init) => (init?.method === 'POST' ? json({ detail: { message: 'Some text in this document reads like an instruction.', needs_acknowledgement: true } }, 422) : json(makeDoc({ issues: [TOTAL_ERROR] }))))
+      await user.click(anyway())
+      await user.click(confirmButton())
+      await user.click(screen.getByRole('button', { name: 'Yes, confirm' }))
+      expect(await screen.findByText(/Could not confirm the document\. Some text in this document reads like an instruction/)).toBeInTheDocument()
     })
   })
 
