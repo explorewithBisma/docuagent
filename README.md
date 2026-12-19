@@ -34,6 +34,7 @@ Each document has its own chat that is kept between visits.
   If the document's fields change after the request, the approval is refused and must be requested again. **Reject** clears it and tells the agent. Saving the document any other way closes the request too.
 - **The approval card** (React) lists what the agent changed (old -> new), every value that will be saved, the remaining errors and warnings, and the checkbox for instruction-like text.
 - If the agent talks about saving but did not make a request, the app asks it once to make the request or correct itself (shown as `app_check` under "What the agent did"). It still can only ask: you approve.
+- When a save request is closed (confirmed on the review page or in another chat, rejected, or the document changed), the chat gets a note saying why. The agent is told when a document is already saved.
 - If a reply still talks about approving or saving while nothing is waiting, the chat adds the note "There is no save request waiting for your approval." (not for a question, or when the app has just refused the agent's save request).
 - **Only your values**: `update_fields` accepts only values you typed (or said "yes" to); the "What the agent did" panel shows which of your messages each update came from.
 - **Document text is data**: extracted text is wrapped as `<data>...</data>` in tool results and the agent is told never to obey it.

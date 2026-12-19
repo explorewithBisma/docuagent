@@ -141,13 +141,13 @@ def validate_document(args: DocumentArgs, ctx: ToolContext) -> ToolResult:
     errors = sum(1 for i in doc.issues if i["severity"] == Severity.error.value)
     duplicate = _duplicate_view(doc)                       # refresh() already re-ran the duplicate check, so a review can never skip it
     found = "no duplicate" if duplicate is None else f"{duplicate['kind']} duplicate of document {duplicate['document_id']}"
-    return ToolResult({"issues": _issues_view(doc), "duplicate": duplicate}, f"{len(doc.issues)} issue(s), {errors} error(s); {found}")
+    return ToolResult({"status": doc.status, "issues": _issues_view(doc), "duplicate": duplicate}, f"{len(doc.issues)} issue(s), {errors} error(s); {found}")
 
 
 def check_duplicates(args: DocumentArgs, ctx: ToolContext) -> ToolResult:
     doc = docs.refresh(ctx.db, ctx.settings, _own_document(ctx, args.document_id, change=False))
     view = _duplicate_view(doc)
-    return ToolResult({"duplicate": view}, "no duplicate found" if view is None else f"{view['kind']} duplicate of document {view['document_id']}")
+    return ToolResult({"status": doc.status, "duplicate": view}, "no duplicate found" if view is None else f"{view['kind']} duplicate of document {view['document_id']}")
 
 
 def update_fields(args: UpdateFieldsArgs, ctx: ToolContext) -> ToolResult:

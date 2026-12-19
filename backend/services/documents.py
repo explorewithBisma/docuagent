@@ -7,6 +7,7 @@
 """
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -154,14 +155,23 @@ def acknowledgement_error(doc: Document) -> WorkflowError:
                                "needs_acknowledgement": True, "issues": doc.issues})
 
 
-def _close_save_requests(session: Session, document_id: int) -> None:
-    """A saved document cannot be waiting for approval anywhere, whichever route saved it."""
+def _close_save_requests(session: Session, document_id: int, approved_in_chat: Optional[str] = None) -> None:
+    """A saved document cannot be waiting for approval anywhere, whichever route saved it. Each chat that was waiting gets a note saying why the request
+    is gone, so an old "click Approve & Save" reply is not confusing. The chat where the user just approved is left alone (it writes its own note)."""
+    where = "on the review page" if approved_in_chat is None else "in another chat"
     for chat in session.scalars(select(ChatSession)):
-        if chat.pending_action and chat.pending_action.get("document_id") == document_id:
+        if chat.pending_action and chat.pending_action.get("document_id") == document_id and chat.id != approved_in_chat:
+            chat.pending_action = None
+            note = {"role": "note", "content": f"This save request was closed because the document was confirmed {where}.", "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            chat.messages = [*chat.messages, note]
+    if approved_in_chat is not None:
+        chat = session.get(ChatSession, approved_in_chat)
+        if chat is not None:
             chat.pending_action = None
 
 
-def confirm(session: Session, settings: Settings, doc: Document, override_issues: bool = False, acknowledged_instructions: bool = False) -> Document:
+def confirm(session: Session, settings: Settings, doc: Document, override_issues: bool = False, acknowledged_instructions: bool = False,
+            approved_in_chat: Optional[str] = None) -> Document:
     if doc.status == "confirmed":
         raise WorkflowError(409, "This document is already confirmed.")
     invoice = Invoice.model_validate(doc.data)
@@ -178,7 +188,7 @@ def confirm(session: Session, settings: Settings, doc: Document, override_issues
         session.commit()
         raise acknowledgement_error(doc)
     doc.status, doc.confirmed_at = "confirmed", utcnow()
-    _close_save_requests(session, doc.id)
+    _close_save_requests(session, doc.id, approved_in_chat)
     session.commit()
     return doc
 

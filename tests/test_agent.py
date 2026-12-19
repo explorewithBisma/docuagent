@@ -315,8 +315,8 @@ def test_an_exact_duplicate_stays_unsaveable_whatever_the_model_says(client, age
 
 
 # --- one corrective turn when a request was promised but never made ----------------------------------------------------------------------
-def roles(client):
-    return [m["role"] for m in session(client)["messages"]]
+def roles(client, session_id="s1"):
+    return [m["role"] for m in session(client, session_id)["messages"]]
 
 
 def clean(client, sample_files):
@@ -419,6 +419,157 @@ def test_an_already_saved_document_is_reported_as_saved_not_as_a_duplicate(clien
     assert "already saved" in body["tool_trace"][0]["summary"] and "not a duplicate" in body["tool_trace"][0]["summary"]
     prompt = agent.seen[0][0]["content"]
     assert "do not call it a duplicate" in prompt and "repeat its actual reason" in prompt
+
+
+# --- the agent knows when the document is already saved -------------------------------------------------------------------------------------------
+def test_the_system_prompt_says_when_the_document_is_already_saved_or_still_a_draft():
+    from backend.agent.prompts import system_prompt
+    saved, draft, none = system_prompt(10, "confirmed"), system_prompt(10, "draft"), system_prompt(None)
+    assert "document 10" in saved and "ALREADY SAVED" in saved and "nothing to approve" in saved and "do not offer to request approval" in saved
+    assert "draft (not saved yet)" in draft and "ALREADY SAVED" not in draft
+    assert "No document is selected" in none and "ALREADY SAVED" not in none
+
+
+def test_a_chat_about_a_saved_document_tells_the_model_it_is_already_saved(client, agent, sample_files):
+    document, _ = clean(client, sample_files)
+    agent.script = [say("ok"), say("ok")]
+    chat(client, "hi", session_id="draft-chat", document_id=document["id"])
+    assert "ALREADY SAVED" not in agent.seen[-1][0]["content"] and "draft (not saved yet)" in agent.seen[-1][0]["content"]
+    client.post(f"/documents/{document['id']}/confirm")
+    chat(client, "Please review it and request a save", session_id="saved-chat", document_id=document["id"])
+    assert "It is ALREADY SAVED" in agent.seen[-1][0]["content"]
+
+
+def test_review_and_duplicate_tool_results_carry_the_document_status(client, agent, sample_files):
+    document, number = clean(client, sample_files)
+    client.post(f"/documents/{document['id']}/confirm")
+    agent.script = [calls(call("validate_document", number), call("check_duplicates", {**number}, "c2")), say("It is already saved.")]
+    chat(client, "review", document_id=document["id"])
+    results = [json.loads(m["content"]) for m in agent.seen[1] if m["role"] == "tool"]
+    assert [r["status"] for r in results] == ["confirmed", "confirmed"]
+
+
+# --- the note after an exact-duplicate turn that never tried the request (document 6 in real-model testing) -----------------------------------
+def test_no_note_for_an_exact_duplicate_even_when_the_request_was_never_tried(client, agent, sample_files):
+    first, _ = clean(client, sample_files)
+    client.post(f"/documents/{first['id']}/confirm")
+    copy_doc = upload(client, sample_files["5_duplicate_invoice"])
+    agent.script = [calls(call("validate_document", {"document_id": copy_doc["id"]})), say("I'm sorry, this is an exact duplicate. It can't be saved again.")]
+    body = chat(client, "Please request a save", document_id=copy_doc["id"]).json()
+    assert [t["tool"] for t in body["tool_trace"]] == ["validate_document"]          # request_confirmation was never attempted (the real document 6 turn) ...
+    assert roles(client) == ["user", "assistant"] and len(agent.seen) == 2             # ... and still no note, and no corrective turn: it can never be saved
+
+
+def test_no_note_for_an_exact_duplicate_even_if_the_agent_wrongly_promises_approval(client, agent, sample_files):
+    first, _ = clean(client, sample_files)
+    client.post(f"/documents/{first['id']}/confirm")
+    copy_doc = upload(client, sample_files["5_duplicate_invoice"])
+    agent.script = [say(PROMISE)]
+    chat(client, "Please request a save", document_id=copy_doc["id"])
+    assert roles(client) == ["user", "assistant"]                                       # the user's decision: the duplicate panel already explains it
+
+
+def test_only_a_draft_with_an_exact_duplicate_is_unsaveable():
+    from backend.agent.claims import is_unsaveable_duplicate, needs_note
+    exact, possible = {"kind": "exact", "document_id": 1}, {"kind": "possible", "document_id": 1}
+    draft_exact = SimpleNamespace(status="draft", duplicate=exact)
+    assert is_unsaveable_duplicate(draft_exact) is True
+    assert is_unsaveable_duplicate(SimpleNamespace(status="confirmed", duplicate=exact)) is False     # a saved document keeps the note
+    assert is_unsaveable_duplicate(SimpleNamespace(status="draft", duplicate=possible)) is False
+    assert is_unsaveable_duplicate(SimpleNamespace(status="draft", duplicate=None)) is False
+    assert is_unsaveable_duplicate(None) is False
+    assert needs_note(PROMISE, [], draft_exact) is False and needs_note(PROMISE, [], SimpleNamespace(status="confirmed", duplicate=exact)) is True
+
+
+DOC_10_REPLY = "The document is already confirmed and saved. No further action is needed."          # the real, correct reply on a saved document
+
+
+def test_no_note_when_a_saved_document_is_just_reported_as_saved(client, agent, sample_files):
+    document, _ = clean(client, sample_files)
+    client.post(f"/documents/{document['id']}/confirm")
+    agent.script = [say(DOC_10_REPLY)]
+    body = chat(client, "Please review it and request a save if everything is fine", document_id=document["id"]).json()
+    assert body["reply"] == DOC_10_REPLY and roles(client) == ["user", "assistant"]
+
+
+def test_the_same_reply_on_a_draft_still_gets_the_note(client, agent, sample_files):
+    document, _ = clean(client, sample_files)                                           # not saved: "already saved" is false here
+    agent.script = [say(DOC_10_REPLY), say(DOC_10_REPLY)]
+    chat(client, "review", document_id=document["id"])
+    assert roles(client) == ["user", "assistant", "note"]
+
+
+@pytest.mark.parametrize("reply", [
+    PROMISE,                                                                            # the original wrong promise on document 10
+    "Please click Approve & Save.",
+    "I've requested a save, so please approve it.",
+    "I have requested a save.",
+    "I'll ask for your approval.",
+])
+def test_the_note_stays_for_a_saved_document_where_the_agent_promises_or_claims_an_approval_request(client, agent, sample_files, reply):
+    document, _ = clean(client, sample_files)
+    client.post(f"/documents/{document['id']}/confirm")
+    agent.script = [say(reply)]
+    chat(client, "Please review it and request a save if everything is fine", document_id=document["id"])
+    assert roles(client) == ["user", "assistant", "note"] and last_note(client) == NOTE
+
+
+@pytest.mark.parametrize("reply", ["Document 1 is already saved.", "It is confirmed.", "Saved on 18 Nov; nothing to do.", "Would you like me to request a save?"])
+def test_a_saved_document_reported_as_saved_gets_no_note(client, agent, sample_files, reply):
+    document, _ = clean(client, sample_files)
+    client.post(f"/documents/{document['id']}/confirm")
+    agent.script = [say(reply)]
+    chat(client, "status?", document_id=document["id"])
+    assert roles(client) == ["user", "assistant"]
+
+
+# --- a closed save request says why in the chat ---------------------------------------------------------------------------------------------
+def last_note(client, session_id="s1"):
+    message = session(client, session_id)["messages"][-1]
+    assert message["role"] == "note", message
+    return message["content"]
+
+
+def test_confirming_on_the_review_page_closes_the_request_with_a_note_in_every_chat_that_was_waiting(client, agent, sample_files):
+    document, number = clean(client, sample_files)
+    request_save(client, agent, document["id"], "s1")
+    request_save(client, agent, document["id"], "s2")
+    assert client.post(f"/documents/{document['id']}/confirm").status_code == 200
+    for chat_id in ("s1", "s2"):
+        assert session(client, chat_id)["pending_action"] is None
+        assert last_note(client, chat_id) == "This save request was closed because the document was confirmed on the review page."
+    agent.script = [say("It is saved.")]
+    chat(client, "what now?", session_id="s1")                                          # the agent is told too
+    assert any("[app note" in m["content"] and "confirmed on the review page" in m["content"] for m in agent.seen[-1])
+
+
+def test_a_chat_that_was_not_waiting_gets_no_closing_note(client, agent, sample_files):
+    document, _ = clean(client, sample_files)
+    agent.script = [say("Looks fine.")]
+    chat(client, "review", session_id="idle", document_id=document["id"])
+    client.post(f"/documents/{document['id']}/confirm")
+    assert roles(client, "idle") == ["user", "assistant"]
+
+
+def test_approving_in_one_chat_notes_the_approval_there_and_the_closing_in_the_other(client, agent, sample_files):
+    document, _ = clean(client, sample_files)
+    request_save(client, agent, document["id"], "s1")
+    request_save(client, agent, document["id"], "s2")
+    assert client.post("/agent/sessions/s1/approve").status_code == 200
+    mine = [m["content"] for m in session(client, "s1")["messages"] if m["role"] == "note"]
+    assert mine == [f"The user approved the request. Document {document['id']} is now saved."]      # no "review page" note in the chat that approved
+    assert last_note(client, "s2") == "This save request was closed because the document was confirmed in another chat."
+
+
+def test_rejecting_and_a_stale_approval_leave_a_closing_note_too(client, agent, sample_files):
+    document, _ = clean(client, sample_files)
+    request_save(client, agent, document["id"], "s1")
+    client.post("/agent/sessions/s1/reject")
+    assert last_note(client) == f"This save request was closed because the user REJECTED it. Document {document['id']} was not saved."
+    request_save(client, agent, document["id"], "s2")
+    client.patch(f"/documents/{document['id']}", json={"vendor_name": "Someone Else Ltd"})
+    assert client.post("/agent/sessions/s2/approve").status_code == 409
+    assert last_note(client, "s2") == f"This save request was closed because document {document['id']} changed after it was requested. Ask the agent to request it again."
 
 
 # --- limits and bad calls ---------------------------------------------------------------------------------------------------------------------
@@ -566,7 +717,7 @@ def test_a_stale_approval_is_refused_and_the_pending_action_is_cleared(client, a
     assert refused.status_code == 409 and "requested again" in refused.json()["detail"]["message"] and refused.json()["detail"]["stale"] is True
     after = session(client)
     assert after["pending_action"] is None and status(client, document["id"]) == "draft"
-    assert "changed after the save request" in after["messages"][-1]["content"]
+    assert after["messages"][-1]["content"].startswith("This save request was closed because document") and "changed after it was requested" in after["messages"][-1]["content"]
     agent.script = [say("I will ask again.")]
     chat(client, "What happened?")
     assert any("[app note" in m["content"] and "changed after" in m["content"] for m in agent.seen[-1])       # the agent is told too
