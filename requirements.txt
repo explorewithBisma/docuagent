@@ -9,6 +9,4 @@ pydantic-settings>=2.3         # reads .env
 google-genai>=1.0              # Gemini
 groq>=0.11                     # Groq vision fallback
 pymupdf>=1.24                  # PDF page count and PDF -> PNG for Groq
-streamlit>=1.40
-httpx>=0.27                    # the Streamlit page calls the API with it
-pandas>=2.0                    # tables in the Streamlit page
+httpx>=0.27                    # used by FastAPI's TestClient and the tests

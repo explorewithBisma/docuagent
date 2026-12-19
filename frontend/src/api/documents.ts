@@ -1,4 +1,4 @@
-/** Reading the document list: GET /documents?status=..., the same endpoint the Streamlit "Saved documents" tab uses. */
+/** Reading the document list: GET /documents?status=.... */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { DocumentPatch } from '../lib/documentForm'

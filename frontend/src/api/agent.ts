@@ -1,4 +1,4 @@
-/** The agent API: POST /agent/chat, GET /agent/sessions/{id}, POST /agent/sessions/{id}/approve|reject (the same endpoints the Streamlit Agent page uses). */
+/** The agent API: POST /agent/chat, GET /agent/sessions/{id}, POST /agent/sessions/{id}/approve|reject. */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, apiGet, apiPost } from './client'

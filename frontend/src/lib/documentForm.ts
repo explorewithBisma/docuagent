@@ -104,7 +104,7 @@ const cellsOf = (row: LineRow): Record<LineName, Cell> => ({
   amount: numberCell(row.amount),
 })
 const isEmptyRow = (cells: Record<LineName, Cell>) => Object.values(cells).every((cell) => cell === null)
-/** The line rows that mean something: a row left completely blank is dropped (as the Streamlit page does). */
+/** The line rows that mean something: a row left completely blank is dropped. */
 const meaningfulRows = (form: FormValues) => form.line_items.map(cellsOf).filter((cells) => !isEmptyRow(cells))
 
 export interface FormChanges {

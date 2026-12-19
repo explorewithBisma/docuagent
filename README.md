@@ -3,7 +3,7 @@
 DocuAgent reads **invoices and receipts** (PDF, PNG or JPG), extracts the data with an AI model, **checks it** (maths, dates, missing fields), **flags duplicates**, and saves it to a database **only after you confirm**.
 
 **Phase 1** is the pipeline: upload, extract, validate, duplicate check, edit, confirm. **Phase 2** adds an **agent** you chat with (function calling) that does the same steps for you but can never save by itself.
-**Phase 3** replaces Streamlit with a React front end in `frontend/`: the documents list, the review page, Upload and the Agent chat are built. Streamlit still works alongside it until it is retired.
+**Phase 3** is the React front end in `frontend/`, the only user interface: the documents list, the review page, Upload and the Agent chat. (The old Streamlit page is gone; it stays in git as the tag `streamlit-final`.)
 Not built yet: n8n, RAG / invoice analytics, an MCP server, authentication, deployment.
 
 ## What it does
@@ -24,8 +24,8 @@ Not built yet: n8n, RAG / invoice analytics, an MCP server, authentication, depl
 
 ## The agent (Phase 2)
 
-Open the **Agent** page in the Streamlit sidebar (or **Agent** in the React app at http://localhost:5173/agent, or "Ask the agent" on a document's review page): choose or upload a document, then chat ("review this", "invoice number is INV-2231", "save it").
-In the React app each document has its own chat that is kept between visits.
+Open **Agent** in the React app (http://localhost:5173/agent), or press "Ask the agent" on a document's review page: choose a document, then chat ("review this", "invoice number is INV-2231", "save it").
+Each document has its own chat that is kept between visits.
 
 - **Model**: a Groq text model with tool calling, `AGENT_MODEL` (default `openai/gpt-oss-20b`, `reasoning_effort=low`), separate from the vision `GROQ_MODEL`.
 - **Tools** (thin wrappers over `backend/services`): `get_document`, `extract_document`, `validate_document`, `check_duplicates`, `update_fields`, `request_confirmation`, `search_documents`.
@@ -43,8 +43,8 @@ In the React app each document has its own chat that is kept between visits.
 ## Architecture
 
 ```
-  React app (frontend/)  and  Streamlit (ui/)   only call the API, no business logic
-        |  HTTP (httpx)
+  React app (frontend/)   only calls the API, no business logic
+        |  HTTP
         v
   FastAPI  (backend/main.py, backend/api/documents.py)
         |
@@ -69,7 +69,6 @@ Folders:
 ```
 backend/   config.py  schemas.py (Pydantic)  models.py  database.py  main.py
            api/documents.py   llm/{base,gemini,groq_client,runner}.py   services/{documents,files,normalize,validation,duplicates}.py
-ui/        streamlit_app.py (Phase 1 page)  pages/2_Agent.py (agent chat)  api_client.py
            (agent code: backend/agent/, backend/api/agent.py, backend/services/agent_sessions.py)
 frontend/  Vite + React + TypeScript + Tailwind (Phase 3)   src/api/ (generated types + typed fetch client)   src/pages/   src/components/
 tests/     conftest.py   fixtures/make_samples.py (5 fake PDFs)   test_*.py
@@ -112,11 +111,9 @@ Two terminals, from the project folder:
 #    --timeout-graceful-shutdown 2: a reload would otherwise hang waiting for open browser connections and keep serving the old code
 uvicorn backend.main:app --reload --timeout-graceful-shutdown 2
 
-# 2. the web page (http://localhost:8501)
-streamlit run ui/streamlit_app.py
+# 2. the web app (http://localhost:5173), from frontend/
+npm run dev
 ```
-
-The Streamlit page uses `API_URL` (default `http://localhost:8000`) to find the backend.
 
 ### The React front end (Phase 3)
 

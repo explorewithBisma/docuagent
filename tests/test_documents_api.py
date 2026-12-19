@@ -152,8 +152,9 @@ def test_an_explicit_low_confidence_list_in_the_patch_is_used_as_sent(client, fl
     assert patch(client, flagged, {"low_confidence_fields": []})["data"]["low_confidence_fields"] == []
 
 
-def test_the_streamlit_pages_whole_form_save_still_works_and_changes_only_what_the_user_edited(client, flagged):
-    """Streamlit's "Save changes" sends EVERY field (ui/streamlit_app.py collect_form: blanks as null, money as numbers, line items as rows)."""
+def test_a_whole_form_save_keeps_the_warnings_and_changes_only_what_the_user_edited(client, flagged):
+    """A client that PATCHes EVERY field on "Save changes" (blanks as null, money as numbers, line items as rows) must not lose warnings it did not touch.
+    The React page sends only changed fields, but the API contract has to hold for any client."""
     data = flagged["data"]
     form = {"doc_type": data["doc_type"], "vendor_name": data["vendor_name"], "vendor_tax_id": data["vendor_tax_id"], "invoice_number": data["invoice_number"],
             "invoice_date": data["invoice_date"], "due_date": data["due_date"], "currency": data["currency"], "subtotal": data["subtotal"], "tax": data["tax"],
