@@ -1,4 +1,4 @@
-"""WHO MAY SEE WHAT: the only module that reads or writes the `documents` table by itself.
+"""WHO MAY SEE WHAT: the only module that queries the `documents` and `chat_sessions` tables by itself.
 
 A `Scope` (company + user) comes from the login cookie (api/auth.py: `get_scope`), never from a request body or a tool argument. Everything that needs a
 document asks THIS module, so a company can never reach another company's rows by forgetting a `where`. A test (tests/test_isolation.py) scans the
@@ -13,7 +13,7 @@ from typing import Optional
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
-from backend.models import Document, UsageEvent, utcnow
+from backend.models import ChatSession, Document, UsageEvent, utcnow
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,28 @@ def get_document(session: Session, scope: Scope, document_id: int) -> Optional[D
 def find_by_hash(session: Session, scope: Scope, file_hash: str) -> Optional[Document]:
     """The company's own document made from this exact file. Another company's copy is invisible."""
     return session.scalar(documents(scope).where(Document.file_hash == file_hash))
+
+
+# --- chats: one per user and document --------------------------------------------------------------------------------------------------------------
+def chat_id(scope: Scope, document_id: int) -> str:
+    """The id of the caller's chat about a document. Built here from the login; a client never sends or chooses it."""
+    return f"co{scope.company_id}-u{scope.user_id}-doc{document_id}"
+
+
+def chats(scope: Scope) -> Select:
+    """`select(ChatSession)` limited to the caller's OWN chats (their company AND their user). Never start a chat query any other way."""
+    return select(ChatSession).where(ChatSession.company_id == scope.company_id, ChatSession.user_id == scope.user_id)
+
+
+def get_chat(session: Session, scope: Scope, chat: str) -> Optional[ChatSession]:
+    """The caller's chat with this id, or None. Someone else's chat (another company OR another user of the same company) is None too."""
+    return session.scalar(chats(scope).where(ChatSession.id == chat))
+
+
+def company_chats(session: Session, scope: Scope) -> list[ChatSession]:
+    """Every chat of the caller's COMPANY, whoever owns it: only for closing a save request when a document is saved (all its users must see that it is
+    closed). Never to show a chat to a user."""
+    return list(session.scalars(select(ChatSession).where(ChatSession.company_id == scope.company_id)))
 
 
 # --- the daily cap on AI calls ---------------------------------------------------------------------------------------------------

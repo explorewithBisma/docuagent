@@ -12,13 +12,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 from pydantic import ValidationError
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.config import Settings
 from backend.llm.runner import ExtractionFailed, ResilientExtractor
-from backend.models import ChatSession, Document, utcnow
+from backend.models import Document, utcnow
 from backend.schemas import (DocumentOut, DocumentStatus, DocumentSummary, DuplicateKind, DuplicateMatch, Invoice, Issue)
 from backend.services import scope as scoped
 from backend.services.duplicates import find_duplicate
@@ -173,17 +172,18 @@ def acknowledgement_error(doc: Document) -> WorkflowError:
                                "needs_acknowledgement": True, "issues": doc.issues})
 
 
-def _close_save_requests(session: Session, document_id: int, approved_in_chat: Optional[str] = None) -> None:
-    """A saved document cannot be waiting for approval anywhere, whichever route saved it. Each chat that was waiting gets a note saying why the request
-    is gone, so an old "click Approve & Save" reply is not confusing. The chat where the user just approved is left alone (it writes its own note)."""
+def _close_save_requests(session: Session, scope: Scope, document_id: int, approved_in_chat: Optional[str] = None) -> None:
+    """A saved document cannot be waiting for approval anywhere in ITS COMPANY (every user's chat), whichever route saved it. Each chat that was waiting gets
+    a note saying why the request is gone, so an old "click Approve & Save" reply is not confusing. The chat where the user just approved is left alone (it
+    writes its own note). Chats of other companies are never read or touched."""
     where = "on the review page" if approved_in_chat is None else "in another chat"
-    for chat in session.scalars(select(ChatSession)):
+    for chat in scoped.company_chats(session, scope):
         if chat.pending_action and chat.pending_action.get("document_id") == document_id and chat.id != approved_in_chat:
             chat.pending_action = None
             note = {"role": "note", "content": f"This save request was closed because the document was confirmed {where}.", "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             chat.messages = [*chat.messages, note]
     if approved_in_chat is not None:
-        chat = session.get(ChatSession, approved_in_chat)
+        chat = scoped.get_chat(session, scope, approved_in_chat)
         if chat is not None:
             chat.pending_action = None
 
@@ -206,7 +206,7 @@ def confirm(session: Session, settings: Settings, scope: Scope, doc: Document, o
         session.commit()
         raise acknowledgement_error(doc)
     doc.status, doc.confirmed_at = "confirmed", utcnow()
-    _close_save_requests(session, doc.id, approved_in_chat)
+    _close_save_requests(session, scope, doc.id, approved_in_chat)
     session.commit()
     return doc
 

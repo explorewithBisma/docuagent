@@ -1,4 +1,4 @@
-/** The agent API: POST /agent/chat, GET /agent/sessions/{id}, POST /agent/sessions/{id}/approve|reject. */
+/** The agent API: POST /agent/chat, GET /agent/documents/{id}/session, POST /agent/documents/{id}/approve|reject. */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, apiGet, apiPost } from './client'
@@ -12,13 +12,11 @@ export type PendingAction = components['schemas']['PendingAction']
 export type ToolStep = components['schemas']['ToolTraceEntry']
 export type FieldChange = components['schemas']['FieldChange']
 
-/** One chat per document, with a name that never changes, so the history survives a reload and the backend's "switched document" rule (which wipes a
- *  session's history) never fires. When sign-in exists this id MUST include the user (e.g. `user-<id>-doc-<id>`), or two users would share one chat. */
-export const sessionIdFor = (documentId: number): string => `doc-${documentId}`
-
+/** A chat belongs to ONE user and ONE document. The page never names a chat: it sends only the document number, and the server builds the chat's id from
+ *  the login (`co<company>-u<user>-doc<document>`). So the history survives a reload, and nobody can ask for someone else's chat. */
 export const sessionKey = (documentId: number) => ['agent-session', documentId] as const
 
-const EMPTY_SESSION = (documentId: number): AgentSession => ({ session_id: sessionIdFor(documentId), document_id: documentId, messages: [], pending_action: null })
+const EMPTY_SESSION = (documentId: number): AgentSession => ({ session_id: '', document_id: documentId, messages: [], pending_action: null })
 
 /** The stored chat of a document. A document nobody has talked about yet has no session (404): that is an empty chat, not an error. */
 export function useSession(documentId: number) {
@@ -26,7 +24,7 @@ export function useSession(documentId: number) {
     queryKey: sessionKey(documentId),
     queryFn: async ({ signal }) => {
       try {
-        return await apiGet('/agent/sessions/{session_id}', { params: { session_id: sessionIdFor(documentId) }, signal })
+        return await apiGet('/agent/documents/{document_id}/session', { params: { document_id: documentId }, signal })
       } catch (error) {
         if (error instanceof ApiError && error.status === 404) return EMPTY_SESSION(documentId)
         throw error
@@ -52,7 +50,7 @@ function useRefreshEverything(documentId: number) {
 export function useSendMessage(documentId: number) {
   const refresh = useRefreshEverything(documentId)
   return useMutation({
-    mutationFn: (message: string) => apiPost('/agent/chat', { body: { session_id: sessionIdFor(documentId), message, document_id: documentId } }),
+    mutationFn: (message: string) => apiPost('/agent/chat', { body: { message, document_id: documentId } }),
     onSettled: refresh,
   })
 }
@@ -68,7 +66,7 @@ export function useApprove(documentId: number) {
   const refresh = useRefreshEverything(documentId)
   return useMutation({
     mutationFn: (acknowledged: boolean) =>
-      apiPost('/agent/sessions/{session_id}/approve', { params: { session_id: sessionIdFor(documentId) }, body: { acknowledge_instruction_warning: acknowledged } }),
+      apiPost('/agent/documents/{document_id}/approve', { params: { document_id: documentId }, body: { acknowledge_instruction_warning: acknowledged } }),
     onSuccess: ({ document }) => queryClient.setQueryData(documentKey(documentId), document),
     onSettled: refresh, // a refusal also changes things on the server (the request is cleared and a note is added)
   })
@@ -77,7 +75,7 @@ export function useApprove(documentId: number) {
 export function useReject(documentId: number) {
   const refresh = useRefreshEverything(documentId)
   return useMutation({
-    mutationFn: () => apiPost('/agent/sessions/{session_id}/reject', { params: { session_id: sessionIdFor(documentId) } }),
+    mutationFn: () => apiPost('/agent/documents/{document_id}/reject', { params: { document_id: documentId } }),
     onSettled: refresh,
   })
 }

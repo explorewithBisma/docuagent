@@ -11,12 +11,17 @@ from backend.agent.tools import ToolContext
 from backend.config import Settings
 from backend.llm.runner import ResilientExtractor
 from backend.services import agent_sessions
+from backend.services.documents import WorkflowError
 from backend.services import scope as scoped
 from backend.services.scope import Scope
 
 
 def handle_chat(db: Session, settings: Settings, extractor: ResilientExtractor, llm: AgentLLM, scope: Scope, request: ChatRequest) -> ChatResponse:
-    chat = agent_sessions.get_or_create(db, request.session_id, request.document_id)
+    chat = agent_sessions.get_or_create(db, scope, request.document_id)       # 404 for a document that is not the caller's company's
+    try:
+        scoped.spend(db, scope, "chat", settings.daily_chat_cap)                  # one AI call to the company's daily allowance, counted before the model is asked
+    except scoped.CapReached as cap:
+        raise WorkflowError(429, f"{cap} Try again later.", {"Retry-After": str(cap.retry_after_seconds)})
     agent_sessions.append(chat, "user", request.message)
     db.commit()                                                  # the message is kept even if the model is unavailable
 

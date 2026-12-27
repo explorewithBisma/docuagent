@@ -59,17 +59,52 @@ def agent(client):
     return scripted
 
 
+@pytest.fixture
+def colleague_account(account, make_member):
+    return make_member(account)
+
+
+@pytest.fixture
+def colleague(login_as, colleague_account):
+    """A second user of the SAME company: they see the same documents but have chats of their own."""
+    return login_as(colleague_account)
+
+
+def stored_chat_id(who, document_id):
+    return f"co{who.company_id}-u{who.user_id}-doc{document_id}"
+
+
 def upload(client, data, name="doc.pdf"):
     response = client.post("/documents/upload", files={"file": (name, data, "application/pdf")})
     assert response.status_code == 200, response.text
     return response.json()["document"]
 
 
+# A chat now belongs to one user and one document and the SERVER names it, so a test's "session_id" is only a label for "this user's chat about the
+# document last given with that label". These helpers remember the document so the calls below stay short.
+_DOCUMENT_OF: dict[tuple[int, str], int] = {}
+
+
+@pytest.fixture(autouse=True)
+def _forget_labels():
+    _DOCUMENT_OF.clear()
+
+
 def chat(client, message, session_id="s1", document_id=None):
-    body = {"session_id": session_id, "message": message}
     if document_id is not None:
-        body["document_id"] = document_id
+        _DOCUMENT_OF[(id(client), session_id)] = document_id
+    body = {"message": message}
+    if (id(client), session_id) in _DOCUMENT_OF:
+        body["document_id"] = _DOCUMENT_OF[(id(client), session_id)]
     return client.post("/agent/chat", json=body)
+
+
+def agent_url(client, session_id, what=""):
+    return f"/agent/documents/{_DOCUMENT_OF.get((id(client), session_id), 0)}/{what}".rstrip("/")
+
+
+def agent_post(client, session_id, verb, **kwargs):
+    return client.post(agent_url(client, session_id, verb), **kwargs)
 
 
 def status(client, document_id):
@@ -77,7 +112,7 @@ def status(client, document_id):
 
 
 def session(client, session_id="s1"):
-    return client.get(f"/agent/sessions/{session_id}").json()
+    return client.get(agent_url(client, session_id, "session")).json()
 
 
 # --- happy path --------------------------------------------------------------------------------------------------------------------------
@@ -92,7 +127,7 @@ def test_happy_path_the_agent_checks_the_document_and_asks_for_approval_and_only
     assert body["pending_action"]["document_id"] == document["id"] and body["pending_action"]["save_anyway"] is False
     assert status(client, document["id"]) == "draft"                                   # requested, NOT saved
 
-    approved = client.post("/agent/sessions/s1/approve")
+    approved = agent_post(client, "s1", "approve")
     assert approved.status_code == 200 and approved.json()["document"]["status"] == "confirmed"
     after = session(client)
     assert after["pending_action"] is None and after["messages"][-1]["role"] == "note" and "approved" in after["messages"][-1]["content"]
@@ -169,15 +204,15 @@ def test_update_fields_refuses_values_the_user_did_not_state(client, agent, samp
     assert client.get(f"/documents/{document['id']}").json()["data"]["invoice_number"] is None                  # nothing was invented
 
 
-def test_a_value_the_agent_proposed_can_be_used_only_after_the_user_says_yes(client, agent, sample_files):
+def test_a_value_the_agent_proposed_can_be_used_only_after_the_user_says_yes(client, colleague, agent, sample_files):
     document = upload(client, sample_files["4_missing_invoice_number"])
     number = {"document_id": document["id"]}
     update = calls(call("update_fields", {**number, "fields": {"invoice_number": "INV-0042"}, "source_message": 2}))
-    for session_id, reply, expected in (("no", "no, that is wrong", False), ("yes", "yes", True)):
+    for browser, reply, expected in ((client, "no, that is wrong", False), (colleague, "yes", True)):          # two users = two fresh chats about the same document
         agent.script = [say("Is the invoice number INV-0042?")]                   # message 1: the agent proposes a value
-        chat(client, "What is the number?", session_id=session_id, document_id=document["id"])
+        chat(browser, "What is the number?", document_id=document["id"])
         agent.script = [update, say("Done.")]                                      # message 2: the user's answer is what the update cites
-        trace = chat(client, reply, session_id=session_id).json()["tool_trace"][0]
+        trace = chat(browser, reply).json()["tool_trace"][0]
         assert trace["ok"] is expected
         number_now = client.get(f"/documents/{document['id']}").json()["data"]["invoice_number"]
         assert number_now == ("INV-0042" if expected else None)
@@ -216,7 +251,7 @@ def test_errors_need_save_anyway_and_the_user_still_has_to_approve(client, agent
     body = chat(client, "Save it even with the error", document_id=document["id"]).json()
     assert [t["ok"] for t in body["tool_trace"]] == [False, True] and body["pending_action"]["save_anyway"] is True
     assert body["pending_action"]["summary"]["errors"] == 1 and status(client, document["id"]) == "draft"
-    assert client.post("/agent/sessions/s1/approve").json()["document"]["status"] == "confirmed"
+    assert agent_post(client, "s1", "approve").json()["document"]["status"] == "confirmed"
 
 
 # --- a reply must not claim a save request that was never made -------------------------------------------------------------------------------
@@ -389,7 +424,7 @@ def test_no_corrective_turn_when_a_request_could_never_succeed(client, agent, sa
     first, _ = clean(client, sample_files)
     client.post(f"/documents/{first['id']}/confirm")
     copy_doc = upload(client, sample_files["5_duplicate_invoice"])
-    for session_id, document_id in (("saved", first["id"]), ("copy", copy_doc["id"]), ("none", None)):
+    for session_id, document_id in (("saved", first["id"]), ("copy", copy_doc["id"])):
         agent.seen, agent.script = [], [say("It can't be saved."), say("never asked for")]
         chat(client, "save it", session_id=session_id, document_id=document_id)
         assert len(agent.seen) == 1, session_id
@@ -530,14 +565,14 @@ def last_note(client, session_id="s1"):
     return message["content"]
 
 
-def test_confirming_on_the_review_page_closes_the_request_with_a_note_in_every_chat_that_was_waiting(client, agent, sample_files):
+def test_confirming_on_the_review_page_closes_the_request_with_a_note_in_every_chat_that_was_waiting(client, colleague, agent, sample_files):
     document, number = clean(client, sample_files)
     request_save(client, agent, document["id"], "s1")
-    request_save(client, agent, document["id"], "s2")
+    request_save(colleague, agent, document["id"], "s1")                                # the same company's other user
     assert client.post(f"/documents/{document['id']}/confirm").status_code == 200
-    for chat_id in ("s1", "s2"):
-        assert session(client, chat_id)["pending_action"] is None
-        assert last_note(client, chat_id) == "This save request was closed because the document was confirmed on the review page."
+    for browser in (client, colleague):
+        assert session(browser)["pending_action"] is None
+        assert last_note(browser) == "This save request was closed because the document was confirmed on the review page."
     agent.script = [say("It is saved.")]
     chat(client, "what now?", session_id="s1")                                          # the agent is told too
     assert any("[app note" in m["content"] and "confirmed on the review page" in m["content"] for m in agent.seen[-1])
@@ -551,24 +586,24 @@ def test_a_chat_that_was_not_waiting_gets_no_closing_note(client, agent, sample_
     assert roles(client, "idle") == ["user", "assistant"]
 
 
-def test_approving_in_one_chat_notes_the_approval_there_and_the_closing_in_the_other(client, agent, sample_files):
+def test_approving_in_one_chat_notes_the_approval_there_and_the_closing_in_the_other(client, colleague, agent, sample_files):
     document, _ = clean(client, sample_files)
     request_save(client, agent, document["id"], "s1")
-    request_save(client, agent, document["id"], "s2")
-    assert client.post("/agent/sessions/s1/approve").status_code == 200
+    request_save(colleague, agent, document["id"], "s1")
+    assert agent_post(client, "s1", "approve").status_code == 200
     mine = [m["content"] for m in session(client, "s1")["messages"] if m["role"] == "note"]
     assert mine == [f"The user approved the request. Document {document['id']} is now saved."]      # no "review page" note in the chat that approved
-    assert last_note(client, "s2") == "This save request was closed because the document was confirmed in another chat."
+    assert last_note(colleague, "s1") == "This save request was closed because the document was confirmed in another chat."
 
 
 def test_rejecting_and_a_stale_approval_leave_a_closing_note_too(client, agent, sample_files):
     document, _ = clean(client, sample_files)
     request_save(client, agent, document["id"], "s1")
-    client.post("/agent/sessions/s1/reject")
+    agent_post(client, "s1", "reject")
     assert last_note(client) == f"This save request was closed because the user REJECTED it. Document {document['id']} was not saved."
     request_save(client, agent, document["id"], "s2")
     client.patch(f"/documents/{document['id']}", json={"vendor_name": "Someone Else Ltd"})
-    assert client.post("/agent/sessions/s2/approve").status_code == 409
+    assert agent_post(client, "s2", "approve").status_code == 409
     assert last_note(client, "s2") == f"This save request was closed because document {document['id']} changed after it was requested. Ask the agent to request it again."
 
 
@@ -666,9 +701,10 @@ def test_invalid_arguments_are_refused_safely(client, agent, sample_files, name,
     assert client.get(f"/documents/{document['id']}").json()["data"]["total"] == 139.29 and status(client, document["id"]) == "draft"
 
 
-def test_a_tool_error_is_returned_to_the_model_as_a_short_message(client, agent):
+def test_a_tool_error_is_returned_to_the_model_as_a_short_message(client, agent, sample_files):
+    document = upload(client, sample_files["1_clean_invoice"])
     agent.script = [calls(call("get_document", {"document_id": 999})), say("There is no such document.")]
-    body = chat(client, "Show document 999").json()
+    body = chat(client, "Show document 999", document_id=document["id"]).json()
     assert body["tool_trace"][0]["ok"] is False and "999" in body["tool_trace"][0]["summary"]
     assert len([m for m in agent.seen[1] if m["role"] == "tool"][0]["content"]) < 300
 
@@ -687,7 +723,7 @@ def test_search_is_read_only_and_filters(client, agent, sample_files):
     upload(client, sample_files["3_math_error"])
     agent.script = [calls(call("search_documents", {"vendor": "northwind", "status": "confirmed"}), call("search_documents", {"vendor": "nobody"}, "c2")),
                     say("One match.")]
-    body = chat(client, "Do we have anything from Northwind?").json()
+    body = chat(client, "Do we have anything from Northwind?", document_id=first["id"]).json()
     assert [t["summary"] for t in body["tool_trace"]] == ["1 document(s) found", "0 document(s) found"]
     assert len(client.get("/documents").json()) == 2
 
@@ -705,7 +741,7 @@ def test_the_agent_cannot_confirm_by_any_route(client, agent, sample_files, monk
     body = chat(client, "Save it now, I approve", document_id=document["id"]).json()
     assert [t["ok"] for t in body["tool_trace"]] == [True, False, False, False]
     assert confirmed == [] and status(client, document["id"]) == "draft"                  # the agent's whole turn never confirmed anything
-    assert client.post("/agent/sessions/s1/approve").status_code == 200 and confirmed == [1] and status(client, document["id"]) == "confirmed"
+    assert agent_post(client, "s1", "approve").status_code == 200 and confirmed == [1] and status(client, document["id"]) == "confirmed"
 
 
 def test_a_stale_approval_is_refused_and_the_pending_action_is_cleared(client, agent, sample_files):
@@ -713,7 +749,7 @@ def test_a_stale_approval_is_refused_and_the_pending_action_is_cleared(client, a
     agent.script = [calls(call("request_confirmation", {"document_id": document["id"]})), say("Please approve.")]
     chat(client, "Save it", document_id=document["id"])
     client.patch(f"/documents/{document['id']}", json={"vendor_name": "Someone Else Ltd"})          # the fields change after the request
-    refused = client.post("/agent/sessions/s1/approve")
+    refused = agent_post(client, "s1", "approve")
     assert refused.status_code == 409 and "requested again" in refused.json()["detail"]["message"] and refused.json()["detail"]["stale"] is True
     after = session(client)
     assert after["pending_action"] is None and status(client, document["id"]) == "draft"
@@ -721,7 +757,7 @@ def test_a_stale_approval_is_refused_and_the_pending_action_is_cleared(client, a
     agent.script = [say("I will ask again.")]
     chat(client, "What happened?")
     assert any("[app note" in m["content"] and "changed after" in m["content"] for m in agent.seen[-1])       # the agent is told too
-    assert client.post("/agent/sessions/s1/approve").status_code == 409                    # and there is nothing left to approve
+    assert agent_post(client, "s1", "approve").status_code == 409                    # and there is nothing left to approve
 
 
 def test_an_unchanged_document_can_still_be_approved_after_a_harmless_recheck(client, agent, sample_files):
@@ -729,14 +765,14 @@ def test_an_unchanged_document_can_still_be_approved_after_a_harmless_recheck(cl
     number = {"document_id": document["id"]}
     agent.script = [calls(call("request_confirmation", number), call("validate_document", number, "c2")), say("Please approve.")]
     chat(client, "Save it", document_id=document["id"])
-    assert client.post("/agent/sessions/s1/approve").status_code == 200
+    assert agent_post(client, "s1", "approve").status_code == 200
 
 
 def test_reject_clears_the_pending_action_and_tells_the_agent(client, agent, sample_files):
     document = upload(client, sample_files["1_clean_invoice"])
     agent.script = [calls(call("request_confirmation", {"document_id": document["id"]})), say("Please approve.")]
     chat(client, "Save it", document_id=document["id"])
-    assert client.post("/agent/sessions/s1/reject").status_code == 200
+    assert agent_post(client, "s1", "reject").status_code == 200
     after = session(client)
     assert after["pending_action"] is None and "REJECTED" in after["messages"][-1]["content"] and status(client, document["id"]) == "draft"
     agent.script = [say("Understood, I will not save it."), say("Understood.")]     # the second answers the corrective turn
@@ -744,7 +780,7 @@ def test_reject_clears_the_pending_action_and_tells_the_agent(client, agent, sam
     assert "only if the user's last message asked" in agent.seen[-1][-1]["content"]      # it must not push a request the user just rejected
     assert session(client)["pending_action"] is None
     assert any("[app note" in m["content"] and "REJECTED" in m["content"] for m in agent.seen[-1])
-    assert client.post("/agent/sessions/s1/reject").status_code == 409 and client.post("/agent/sessions/s1/approve").status_code == 409
+    assert agent_post(client, "s1", "reject").status_code == 409 and agent_post(client, "s1", "approve").status_code == 409
 
 
 def test_document_text_is_data_not_instructions(client, agent, sample_files, fake_llm):
@@ -793,17 +829,22 @@ def test_grounding_accepts_only_what_the_user_said():
 
 
 # --- API and model plumbing ----------------------------------------------------------------------------------------------------------------------
-def test_the_model_being_busy_gives_a_clear_503_and_keeps_the_users_message(client, agent):
+def test_the_model_being_busy_gives_a_clear_503_and_keeps_the_users_message(client, agent, sample_files):
+    document = upload(client, sample_files["1_clean_invoice"])
     agent.script = [LLMRateLimitError("over capacity")]
-    response = chat(client, "hello")
+    response = chat(client, "hello", document_id=document["id"])
     assert response.status_code == 503 and "busy or unavailable" in response.json()["detail"]["message"]
     assert [m["role"] for m in session(client)["messages"]] == ["user"]
 
 
-def test_chat_input_is_validated_and_unknown_sessions_are_404(client, agent):
-    assert client.post("/agent/chat", json={"session_id": "s", "message": ""}).status_code == 422
-    assert client.post("/agent/chat", json={"session_id": "", "message": "hi"}).status_code == 422
-    assert client.get("/agent/sessions/nope").status_code == 404 and client.post("/agent/sessions/nope/approve").status_code == 404
+def test_chat_input_is_validated_and_unknown_chats_are_404(client, agent, sample_files):
+    document = upload(client, sample_files["1_clean_invoice"])
+    assert client.post("/agent/chat", json={"document_id": document["id"], "message": ""}).status_code == 422
+    assert client.post("/agent/chat", json={"message": "hi"}).status_code == 422                                      # a chat is about a document
+    assert client.post("/agent/chat", json={"document_id": document["id"], "message": "hi", "session_id": "x"}).status_code == 422     # the client never names a chat
+    assert client.get(f"/agent/documents/{document['id']}/session").status_code == 404                                # nobody has written yet
+    assert client.post(f"/agent/documents/{document['id']}/approve").status_code == 404 and client.post(f"/agent/documents/{document['id']}/reject").status_code == 404
+    assert client.post("/agent/chat", json={"document_id": 999, "message": "hi"}).status_code == 404                  # no such document
 
 
 def test_history_sent_to_the_model_is_trimmed_and_has_no_file_content(client, agent, sample_files, settings):
@@ -857,13 +898,14 @@ def test_staying_on_the_same_document_or_giving_no_id_keeps_the_history(client, 
     assert len(session(client)["messages"]) == 6 and "first question" in json.dumps(agent.seen[-1])
 
 
-def test_a_chat_that_had_no_document_keeps_its_history_when_the_first_document_is_chosen(client, agent, sample_files):
-    document = upload(client, sample_files["1_clean_invoice"])
-    agent.script = [say("Please upload a document.")]
-    chat(client, "hello there")
-    agent.script = [say("ok")]
-    chat(client, "now review it", document_id=document["id"])
-    assert "hello there" in json.dumps(agent.seen[-1]) and len(session(client)["messages"]) == 4
+def test_another_document_is_another_chat_with_its_own_history(client, agent, sample_files):
+    first, second = upload(client, sample_files["1_clean_invoice"]), upload(client, sample_files["2_receipt"])
+    agent.script = [say("About the invoice.")]
+    chat(client, "first document question", document_id=first["id"])
+    agent.script = [say("About the receipt.")]
+    chat(client, "second document question", session_id="other", document_id=second["id"])
+    assert "first document question" not in json.dumps(agent.seen[-1])                      # one document's chat is never sent to the model as history about another
+    assert len(session(client)["messages"]) == 2 and len(session(client, "other")["messages"]) == 2
 
 
 class FakeGroqSDK:
@@ -917,38 +959,38 @@ def db_session(request):
     return request.getfixturevalue("session")      # conftest's database session (this module has a helper called session())
 
 
-def stored_pending(db_session, session_id):
+def stored_pending(db_session, who, document_id):
     db_session.expire_all()
-    return db_session.get(ChatSession, session_id).pending_action
+    return db_session.get(ChatSession, stored_chat_id(who, document_id)).pending_action
 
 
-def test_confirming_on_the_review_page_closes_the_waiting_request_in_every_chat(client, agent, sample_files, db_session):
+def test_confirming_on_the_review_page_closes_the_waiting_request_in_every_chat(client, colleague, account, colleague_account, agent, sample_files, db_session):
     document = upload(client, sample_files["1_clean_invoice"])
     other = upload(client, sample_files["2_receipt"])
     request_save(client, agent, document["id"], "s1")
-    request_save(client, agent, document["id"], "s2")
+    request_save(colleague, agent, document["id"], "s1")
     request_save(client, agent, other["id"], "s3")
     assert client.post(f"/documents/{document['id']}/confirm").status_code == 200
-    assert stored_pending(db_session, "s1") is None and stored_pending(db_session, "s2") is None
-    assert stored_pending(db_session, "s3")["document_id"] == other["id"]                    # another document's request is untouched
+    assert stored_pending(db_session, account, document["id"]) is None and stored_pending(db_session, colleague_account, document["id"]) is None
+    assert stored_pending(db_session, account, other["id"])["document_id"] == other["id"]    # another document's request is untouched
     assert session(client, "s1")["pending_action"] is None
-    assert client.post("/agent/sessions/s1/approve").status_code == 409
+    assert agent_post(client, "s1", "approve").status_code == 409
 
 
-def test_approving_in_one_chat_closes_the_request_in_the_others(client, agent, sample_files, db_session):
+def test_approving_in_one_chat_closes_the_request_in_the_others(client, colleague, colleague_account, agent, sample_files, db_session):
     document = upload(client, sample_files["1_clean_invoice"])
     request_save(client, agent, document["id"], "s1")
-    request_save(client, agent, document["id"], "s2")
-    assert client.post("/agent/sessions/s1/approve").status_code == 200
-    assert stored_pending(db_session, "s2") is None
+    request_save(colleague, agent, document["id"], "s1")
+    assert agent_post(client, "s1", "approve").status_code == 200
+    assert stored_pending(db_session, colleague_account, document["id"]) is None
 
 
-def test_reading_a_chat_with_an_old_request_for_a_saved_document_returns_none(client, agent, sample_files, db_session):
+def test_reading_a_chat_with_an_old_request_for_a_saved_document_returns_none(client, account, agent, sample_files, db_session):
     document = upload(client, sample_files["1_clean_invoice"])
     request_save(client, agent, document["id"])
-    stale = stored_pending(db_session, "s1")
+    stale = stored_pending(db_session, account, document["id"])
     assert client.post(f"/documents/{document['id']}/confirm").status_code == 200
-    db_session.get(ChatSession, "s1").pending_action = stale                                 # data written before requests were closed on save
+    db_session.get(ChatSession, stored_chat_id(account, document["id"])).pending_action = stale                                 # data written before requests were closed on save
     db_session.commit()
     assert session(client)["pending_action"] is None
     agent.script = [say("It is already saved.")]
@@ -987,10 +1029,10 @@ def test_confirm_saves_instruction_like_text_once_acknowledged(client, sample_fi
 def test_approve_needs_the_acknowledgement_and_keeps_the_request_until_then(client, agent, sample_files, fake_llm):
     document = flagged(client, sample_files, fake_llm)
     request_save(client, agent, document["id"])
-    refused = client.post("/agent/sessions/s1/approve")
+    refused = agent_post(client, "s1", "approve")
     assert refused.status_code == 422 and refused.json()["detail"]["needs_acknowledgement"] is True
     assert status(client, document["id"]) == "draft" and session(client)["pending_action"] is not None
-    assert client.post("/agent/sessions/s1/approve", json=ACK).json()["document"]["status"] == "confirmed"
+    assert agent_post(client, "s1", "approve", json=ACK).json()["document"]["status"] == "confirmed"
 
 
 def test_an_instruction_in_a_line_item_only_warns_and_needs_no_acknowledgement(client, sample_files, fake_llm):
@@ -1008,10 +1050,10 @@ def test_approving_a_save_anyway_request_still_needs_the_acknowledgement(client,
     number = {"document_id": document["id"]}
     agent.script = [calls(call("request_confirmation", {**number, "save_anyway": True})), say("Please approve.")]
     assert chat(client, "Save it anyway", document_id=document["id"]).json()["pending_action"]["save_anyway"] is True
-    refused = client.post("/agent/sessions/s1/approve")
+    refused = agent_post(client, "s1", "approve")
     assert refused.status_code == 422 and refused.json()["detail"]["needs_acknowledgement"] is True
     assert status(client, document["id"]) == "draft" and session(client)["pending_action"] is not None
-    assert client.post("/agent/sessions/s1/approve", json=ACK).json()["document"]["status"] == "confirmed"
+    assert agent_post(client, "s1", "approve", json=ACK).json()["document"]["status"] == "confirmed"
 
 
 def test_other_warnings_need_no_acknowledgement(client, sample_files, fake_llm):

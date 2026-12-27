@@ -125,7 +125,7 @@ try {
             else if (scenario.export === '500') ctx.respond(req, 500, { detail: { message: 'The export failed.', errors: [`disk ${LONG}`] } })
             else return false // no download is ever started by a browser check
           } else if (path === '/documents/5') ctx.respond(req, 200, scenario.doc ?? doc)
-          else if (path === '/agent/sessions/doc-5') ctx.respond(req, 200, { session_id: 'doc-5', document_id: 5, messages, pending_action: scenario.pending ?? null })
+          else if (path === '/agent/documents/5/session') ctx.respond(req, 200, { session_id: 'co1-u1-doc5', document_id: 5, messages, pending_action: scenario.pending ?? null })
           else if (path === '/agent/chat' && scenario.chat === 'hold') ctx.hold(req)
           else if (path === '/agent/chat' && scenario.chat === '503') ctx.respond(req, 503, { detail: { message: 'The model is busy.', errors: [`429 ${LONG}`] } })
           else return false // not expected here: blocked, and the run fails

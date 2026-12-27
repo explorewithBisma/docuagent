@@ -215,15 +215,18 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/agent/sessions/{session_id}": {
+    "/agent/documents/{document_id}/session": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get Session */
-        get: operations["get_session_agent_sessions__session_id__get"];
+        /**
+         * Get Session
+         * @description The caller's own chat about this document (404 until they have sent a message).
+         */
+        get: operations["get_session_agent_documents__document_id__session_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -232,7 +235,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/agent/sessions/{session_id}/approve": {
+    "/agent/documents/{document_id}/approve": {
         parameters: {
             query?: never;
             header?: never;
@@ -245,14 +248,14 @@ export interface paths {
          * Approve
          * @description The user clicked Approve & Save.
          */
-        post: operations["approve_agent_sessions__session_id__approve_post"];
+        post: operations["approve_agent_documents__document_id__approve_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/agent/sessions/{session_id}/reject": {
+    "/agent/documents/{document_id}/reject": {
         parameters: {
             query?: never;
             header?: never;
@@ -265,7 +268,7 @@ export interface paths {
          * Reject
          * @description The user clicked Reject.
          */
-        post: operations["reject_agent_sessions__session_id__reject_post"];
+        post: operations["reject_agent_documents__document_id__reject_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -328,14 +331,16 @@ export interface components {
              */
             limit_reached: boolean;
         };
-        /** ChatRequest */
+        /**
+         * ChatRequest
+         * @description A message about one of the caller's documents. There is no session id: the server builds it from the login and the document, so a client cannot
+         *     name (or guess) anyone else's chat, and a request that tries to send one is refused.
+         */
         ChatRequest: {
-            /** Session Id */
-            session_id: string;
             /** Message */
             message: string;
             /** Document Id */
-            document_id?: number | null;
+            document_id: number;
         };
         /** ChatResponse */
         ChatResponse: {
@@ -1062,12 +1067,12 @@ export interface operations {
             };
         };
     };
-    get_session_agent_sessions__session_id__get: {
+    get_session_agent_documents__document_id__session_get: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                session_id: string;
+                document_id: number;
             };
             cookie?: never;
         };
@@ -1093,12 +1098,12 @@ export interface operations {
             };
         };
     };
-    approve_agent_sessions__session_id__approve_post: {
+    approve_agent_documents__document_id__approve_post: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                session_id: string;
+                document_id: number;
             };
             cookie?: never;
         };
@@ -1128,12 +1133,12 @@ export interface operations {
             };
         };
     };
-    reject_agent_sessions__session_id__reject_post: {
+    reject_agent_documents__document_id__reject_post: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                session_id: string;
+                document_id: number;
             };
             cookie?: never;
         };

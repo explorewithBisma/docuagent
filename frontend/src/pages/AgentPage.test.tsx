@@ -71,13 +71,13 @@ class AgentBackend {
     const path = url.pathname
     if (method === 'GET' && path === '/documents') return json(this.list)
     if (method === 'GET' && path === `/documents/${this.doc.id}`) return json(this.doc)
-    if (method === 'GET' && path === '/agent/sessions/doc-5') {
+    if (method === 'GET' && path === '/agent/documents/5/session') {
       if (this.messages.length === 0 && !this.pending) return json({ detail: "Chat session 'doc-5' was not found." }, 404)
-      return json({ session_id: 'doc-5', document_id: 5, messages: this.messages, pending_action: this.pending })
+      return json({ session_id: 'co1-u1-doc5', document_id: 5, messages: this.messages, pending_action: this.pending })
     }
     if (method === 'POST' && path === '/agent/chat') return this.onChat((body as { message: string }).message)
-    if (method === 'POST' && path === '/agent/sessions/doc-5/approve') return this.onApprove()
-    if (method === 'POST' && path === '/agent/sessions/doc-5/reject') return this.onReject()
+    if (method === 'POST' && path === '/agent/documents/5/approve') return this.onApprove()
+    if (method === 'POST' && path === '/agent/documents/5/reject') return this.onReject()
     return json({ detail: 'not found' }, 404)
   }
 
@@ -112,7 +112,7 @@ describe('Agent page', () => {
       expect(within(screen.getByRole('region', { name: 'Document' })).getByText('Document #5')).toBeInTheDocument()
       expect(await screen.findByText(/No messages yet/)).toBeInTheDocument() // the session is a 404 before the first message: an empty chat, not an error
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-      expect(backend.calls.map((c) => `${c.method} ${c.path}`).sort()).toEqual(['GET /agent/sessions/doc-5', 'GET /documents', 'GET /documents/5'])
+      expect(backend.calls.map((c) => `${c.method} ${c.path}`).sort()).toEqual(['GET /agent/documents/5/session', 'GET /documents', 'GET /documents/5'])
     })
 
     it('lists drafts first, then saved documents', async () => {
@@ -185,7 +185,7 @@ describe('Agent page', () => {
       await user.click(sendButton())
 
       expect(await screen.findByText('The invoice number is missing. What is it?')).toBeInTheDocument()
-      expect(backend.only('POST', '/agent/chat')).toEqual([{ method: 'POST', path: '/agent/chat', body: { session_id: 'doc-5', message: 'Check this invoice', document_id: 5 } }])
+      expect(backend.only('POST', '/agent/chat')).toEqual([{ method: 'POST', path: '/agent/chat', body: { message: 'Check this invoice', document_id: 5 } }])
       expect(screen.getByText('Check this invoice')).toBeInTheDocument()
       expect(box()).toHaveValue('')
     })
@@ -386,7 +386,7 @@ describe('Agent page', () => {
       await user.click(within(card).getByRole('button', { name: 'Approve & Save' }))
 
       expect(await screen.findByText('Document 5 saved.')).toBeInTheDocument()
-      expect(backend.only('POST', '/agent/sessions/doc-5/approve')).toHaveLength(1)
+      expect(backend.only('POST', '/agent/documents/5/approve')).toHaveLength(1)
       await waitFor(() => expect(screen.queryByRole('region', { name: 'Save request' })).not.toBeInTheDocument())
       expect(screen.getByText(/The user approved the request/)).toBeInTheDocument()
       expect(within(screen.getByRole('region', { name: 'Document' })).getByText('Confirmed')).toBeInTheDocument() // the document is confirmed now
@@ -409,7 +409,7 @@ describe('Agent page', () => {
       expect(screen.getByText(/Ask the agent to request it again/)).toBeInTheDocument()
       await waitFor(() => expect(screen.queryByRole('region', { name: 'Save request' })).not.toBeInTheDocument())
       expect(screen.getByText(/Approval refused: document 5 changed/)).toBeInTheDocument() // the note from the stored chat
-      expect(backend.only('POST', '/agent/sessions/doc-5/approve')).toHaveLength(1) // never retried
+      expect(backend.only('POST', '/agent/documents/5/approve')).toHaveLength(1) // never retried
       expect(within(screen.getByRole('region', { name: 'Document' })).getByText('Draft')).toBeInTheDocument() // and nothing was saved
     })
 
@@ -421,7 +421,7 @@ describe('Agent page', () => {
       await user.click(within(await screen.findByRole('region', { name: 'Save request' })).getByRole('button', { name: 'Approve & Save' }))
       expect(await screen.findByText('The document was not saved.')).toBeInTheDocument()
       expect(screen.getByText(/duplicate of a saved document/)).toBeInTheDocument()
-      expect(backend.only('POST', '/agent/sessions/doc-5/approve')).toHaveLength(1)
+      expect(backend.only('POST', '/agent/documents/5/approve')).toHaveLength(1)
     })
 
     it('Reject clears the request and saves nothing', async () => {
@@ -430,8 +430,8 @@ describe('Agent page', () => {
       const { user } = await open(backend)
       await user.click(within(await screen.findByRole('region', { name: 'Save request' })).getByRole('button', { name: 'Reject' }))
       expect(await screen.findByText(/rejected\. Nothing was saved/)).toBeInTheDocument()
-      expect(backend.only('POST', '/agent/sessions/doc-5/reject')).toHaveLength(1)
-      expect(backend.only('POST', '/agent/sessions/doc-5/approve')).toHaveLength(0)
+      expect(backend.only('POST', '/agent/documents/5/reject')).toHaveLength(1)
+      expect(backend.only('POST', '/agent/documents/5/approve')).toHaveLength(0)
       await waitFor(() => expect(screen.queryByRole('region', { name: 'Save request' })).not.toBeInTheDocument())
     })
 
@@ -514,7 +514,7 @@ describe('Agent page', () => {
       expect(await screen.findByText(/reached its limit of steps for one message/)).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: 'Continue' }))
       expect(await screen.findByText('Finished.')).toBeInTheDocument()
-      expect(backend.only('POST', '/agent/chat')[1]?.body).toMatchObject({ message: 'Please continue.', session_id: 'doc-5' })
+      expect(backend.only('POST', '/agent/chat')[1]?.body).toMatchObject({ message: 'Please continue.', document_id: 5 })
       expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument() // the notice is on the old answer, which is no longer the last
     })
 
@@ -545,8 +545,8 @@ describe('Agent page', () => {
       new AgentBackend() // (constructing it installs the fake fetch, which the lines below replace with a chat that fails once)
       let fail = true
       mockFetch((url) => {
-        if (url.pathname === '/agent/sessions/doc-5' && fail) return json({ detail: 'database is down' }, 500)
-        if (url.pathname === '/agent/sessions/doc-5') return json({ session_id: 'doc-5', document_id: 5, messages: [message(0, 'user', 'back again')], pending_action: null })
+        if (url.pathname === '/agent/documents/5/session' && fail) return json({ detail: 'database is down' }, 500)
+        if (url.pathname === '/agent/documents/5/session') return json({ session_id: 'co1-u1-doc5', document_id: 5, messages: [message(0, 'user', 'back again')], pending_action: null })
         if (url.pathname === '/documents/5') return json(makeDoc())
         if (url.pathname === '/documents') return json([summary({ id: 5 })])
         return json({ detail: 'x' }, 404)
@@ -717,7 +717,7 @@ describe('Agent page: a save request for a document with instruction-like text',
     await user.click(box())
     await user.click(approveButton())
     await screen.findByText('Document 5 saved.')
-    expect(backend.only('POST', '/agent/sessions/doc-5/approve').map((c) => c.body)).toEqual([{ acknowledge_instruction_warning: true }])
+    expect(backend.only('POST', '/agent/documents/5/approve').map((c) => c.body)).toEqual([{ acknowledge_instruction_warning: true }])
   })
 
   it('shows no box for other warnings', async () => {

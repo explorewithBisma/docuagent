@@ -71,12 +71,17 @@ OLD_DOCUMENT_COLUMNS = ("id, status, filename, content_type, file_hash, file_pat
                         "total, invoice_date, created_at, confirmed_at")           # the columns the pre-Alembic table had: later revisions add more
 
 
+def without_pending_requests(rows):
+    """The old rows as they must look after 0004: the same, except that a save request waiting in an old chat is cleared (column 3 of a chat row)."""
+    return {**rows, "chat_sessions": [(*row[:3], None, *row[4:]) for row in rows["chat_sessions"]]}
+
+
 def dump(path: Path):
     """The rows as the OLD schema knew them (so a revision that adds a column is not mistaken for one that changed a row)."""
     connection = sqlite3.connect(path)
     try:
         return {"documents": connection.execute(f"SELECT {OLD_DOCUMENT_COLUMNS} FROM documents ORDER BY 1").fetchall(),
-                "chat_sessions": connection.execute("SELECT * FROM chat_sessions ORDER BY 1").fetchall()}
+                "chat_sessions": connection.execute("SELECT id, document_id, messages, pending_action, created_at, updated_at FROM chat_sessions ORDER BY 1").fetchall()}
     finally:
         connection.close()
 
@@ -149,7 +154,7 @@ def test_stamp_then_upgrade_leaves_every_row_exactly_as_it_was(tmp_path, engine_
     command.stamp(config, "0001")
     command.upgrade(config, "head")
 
-    assert dump(path) == before
+    assert dump(path) == without_pending_requests(before)                                   # the one deliberate change: 0004 clears a waiting save request
     check_schema_current(engine_for("old.db"))
     assert differences(engine_for("old.db")) == []
 
@@ -209,7 +214,7 @@ def test_0003_puts_every_existing_document_in_one_default_company_and_changes_no
     before = dump(path)
     config = alembic_config(url_of(tmp_path, "old.db"))
     command.stamp(config, "0001")
-    command.upgrade(config, "head")
+    command.upgrade(config, "0003")
     assert dump(path) == before                                                             # every old column of every row is exactly as it was
     connection = sqlite3.connect(path)
     companies = connection.execute("SELECT id, name FROM companies").fetchall()
@@ -218,7 +223,6 @@ def test_0003_puts_every_existing_document_in_one_default_company_and_changes_no
     connection.close()
     assert [name for _, name in companies] == ["Default company"] and owners == [(companies[0][0],)]
     assert members == 0                                                                     # nobody owns it until `adopt-legacy` (step 5)
-    assert differences(engine_for("old.db")) == []
 
 
 def test_0003_on_a_new_database_makes_no_company(tmp_path):
@@ -256,10 +260,10 @@ def test_0003_downgrade_gives_back_the_old_schema_and_refuses_when_two_companies
     before = dump(path)
     config = alembic_config(url_of(tmp_path, "old.db"))
     command.stamp(config, "0001")
-    command.upgrade(config, "head")
+    command.upgrade(config, "0003")
     command.downgrade(config, "0002")
     assert dump(path) == before
-    command.upgrade(config, "head")
+    command.upgrade(config, "0003")
     connection = sqlite3.connect(path)
     now = "2026-12-27 10:00:00.000000"
     other = connection.execute(f"INSERT INTO companies (name, created_at) VALUES ('B', '{now}')").lastrowid
@@ -269,6 +273,67 @@ def test_0003_downgrade_gives_back_the_old_schema_and_refuses_when_two_companies
     connection.close()
     with pytest.raises(Exception, match="two companies hold the same file"):
         command.downgrade(config, "0002")
+
+
+# --- revision 0004: chats belong to a company and a user ------------------------------------------------------------------------------------------
+def test_0004_gives_an_old_chat_its_documents_company_no_user_and_no_waiting_request_and_changes_nothing_else(tmp_path, engine_for):
+    path = old_database(tmp_path)
+    before = dump(path)
+    config = alembic_config(url_of(tmp_path, "old.db"))
+    command.stamp(config, "0001")
+    command.upgrade(config, "0003")
+    command.upgrade(config, "0004")
+    assert dump(path) == without_pending_requests(before)
+    connection = sqlite3.connect(path)
+    chat = connection.execute("SELECT company_id, user_id FROM chat_sessions").fetchall()
+    document_company = connection.execute("SELECT company_id FROM documents WHERE id = 2").fetchone()[0]
+    connection.close()
+    assert chat == [(document_company, None)]                                               # the document's company; nobody owns it until adopt-legacy
+    assert differences(engine_for("old.db")) == []
+
+
+def test_0004_deletes_a_chat_whose_document_is_gone_or_that_never_had_one(tmp_path):
+    path = old_database(tmp_path)
+    config = alembic_config(url_of(tmp_path, "old.db"))
+    command.stamp(config, "0001")
+    command.upgrade(config, "0003")
+    connection = sqlite3.connect(path)
+    now = "2026-12-27 10:00:00.000000"
+    connection.execute(f"INSERT INTO chat_sessions VALUES ('gone', 99, '[]', NULL, '{now}', '{now}')")
+    connection.execute(f"INSERT INTO chat_sessions VALUES ('none', NULL, '[]', NULL, '{now}', '{now}')")
+    connection.commit()
+    connection.close()
+    command.upgrade(config, "0004")
+    connection = sqlite3.connect(path)
+    assert [row[0] for row in connection.execute("SELECT id FROM chat_sessions")] == ["doc-2"]
+    connection.close()
+
+
+def test_0004_enforces_the_company_and_the_user_in_the_database_itself(tmp_path):
+    command.upgrade(alembic_config(url_of(tmp_path)), "head")
+    connection = sqlite3.connect(tmp_path / "test.db")
+    connection.execute("PRAGMA foreign_keys=ON")
+    now = "2026-12-27 10:00:00.000000"
+    connection.execute(f"INSERT INTO companies (id, name, created_at) VALUES (1, 'A', '{now}')")
+    connection.execute("INSERT INTO chat_sessions (id, company_id, messages, created_at, updated_at) "
+                       f"VALUES ('ok', 1, '[]', '{now}', '{now}')")                              # no user: an old chat
+    for company, user in ((None, None), (99, None), (1, 99)):
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute("INSERT INTO chat_sessions (id, company_id, user_id, messages, created_at, updated_at) "
+                               f"VALUES ('bad', {company or 'NULL'}, {user or 'NULL'}, '[]', '{now}', '{now}')")
+    connection.close()
+
+
+def test_0004_downgrade_gives_back_the_old_chat_table(tmp_path):
+    path = old_database(tmp_path)
+    config = alembic_config(url_of(tmp_path, "old.db"))
+    command.stamp(config, "0001")
+    command.upgrade(config, "0004")
+    command.downgrade(config, "0003")
+    connection = sqlite3.connect(path)
+    assert [row[1] for row in connection.execute("PRAGMA table_info(chat_sessions)")] == ["id", "document_id", "messages", "pending_action", "created_at", "updated_at"]
+    assert connection.execute("SELECT id FROM chat_sessions").fetchall() == [("doc-2",)]
+    connection.close()
 
 
 # --- the start-up check --------------------------------------------------------------------------------------------------------------------
@@ -286,8 +351,8 @@ def test_a_database_without_a_migration_record_is_refused_and_told_to_stamp(tmp_
 
 def test_a_database_behind_the_code_is_refused(tmp_path, engine_for, monkeypatch):
     command.upgrade(alembic_config(url_of(tmp_path)), "head")
-    monkeypatch.setattr(database, "latest_revision", lambda: "0004")
-    with pytest.raises(SchemaOutOfDate, match=r"revision 0003 but this code needs 0004.*alembic upgrade head"):
+    monkeypatch.setattr(database, "latest_revision", lambda: "0005")
+    with pytest.raises(SchemaOutOfDate, match=r"revision 0004 but this code needs 0005.*alembic upgrade head"):
         check_schema_current(engine_for())
 
 
@@ -312,7 +377,7 @@ def test_the_app_will_not_start_on_an_out_of_date_database_and_starts_on_a_curre
 
 
 def test_the_latest_revision_is_known():
-    assert latest_revision() == "0003"                                                      # bump together with each new revision
+    assert latest_revision() == "0004"                                                      # bump together with each new revision
 
 
 # --- guards ------------------------------------------------------------------------------------------------------------------------------------

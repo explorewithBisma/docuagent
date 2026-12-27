@@ -102,6 +102,21 @@ def make_account(session):
 
 
 @pytest.fixture
+def make_member(session):
+    """`make_member(account, email)` -> a SECOND user of the same company (a colleague): same company_id, own user and own login."""
+    def make(colleague_of: Account, email: str = "colleague@example.com") -> Account:
+        user = User(email=email, password_hash="not-a-real-hash")
+        session.add(user)
+        session.flush()
+        session.add(Membership(user_id=user.id, company_id=colleague_of.company_id, role="member"))
+        token, now = secrets.token_urlsafe(32), utcnow()
+        session.add(AuthSession(token_hash=hash_token(token), user_id=user.id, company_id=colleague_of.company_id, created_at=now, expires_at=now + timedelta(days=14)))
+        session.commit()
+        return Account(user.id, colleague_of.company_id, email, token)
+    return make
+
+
+@pytest.fixture
 def account(make_account) -> Account:
     return make_account()
 

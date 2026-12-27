@@ -1,6 +1,10 @@
 """Agent endpoints. Thin: they call backend.agent.chat and backend.services.agent_sessions.
 
-The agent can only REQUEST a save. The document is confirmed by POST /agent/sessions/{id}/approve, which the UI calls when the user clicks
+Every route needs a login and a trusted Origin. A chat belongs to ONE user and ONE document: the URL and the body carry only the document number, and the
+server builds the chat's id from the login (`co<company>-u<user>-doc<document>`), so there is no chat id for a client to guess. Someone else's chat, a
+document of another company and a chat nobody started all answer the same 404.
+
+The agent can only REQUEST a save. The document is confirmed by POST /agent/documents/{id}/approve, which the UI calls when the user clicks
 "Approve & Save": it checks that the fields did not change since the request, then runs the same confirm step as POST /documents/{id}/confirm."""
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -42,36 +46,39 @@ def chat(request: ChatRequest, scope: Scope = Depends(get_scope), db: Session = 
          extractor: ResilientExtractor = Depends(get_extractor), llm: AgentLLM = Depends(get_agent_llm)) -> ChatResponse:
     try:
         return handle_chat(db, settings, extractor, llm, scope, request)
+    except docs.WorkflowError as error:
+        _raise(error)
     except LLMNotConfigured as error:
         raise HTTPException(503, {"message": str(error)})
     except LLMError as error:
         raise HTTPException(503, {"message": "The agent's AI model is busy or unavailable right now. Please try again in a minute.", "errors": [str(error)]})
 
 
-@router.get("/sessions/{session_id}", response_model=SessionOut)
-def get_session(session_id: str, scope: Scope = Depends(get_scope), db: Session = Depends(get_db)) -> SessionOut:
+@router.get("/documents/{document_id}/session", response_model=SessionOut)
+def get_session(document_id: int, scope: Scope = Depends(get_scope), db: Session = Depends(get_db)) -> SessionOut:
+    """The caller's own chat about this document (404 until they have sent a message)."""
     try:
-        return _session_out(db, scope, agent_sessions.get_or_404(db, session_id))
+        return _session_out(db, scope, agent_sessions.get_or_404(db, scope, document_id))
     except docs.WorkflowError as error:
         _raise(error)
 
 
-@router.post("/sessions/{session_id}/approve", response_model=ApproveResponse)
-def approve(session_id: str, body: ApproveRequest = ApproveRequest(), scope: Scope = Depends(get_scope), db: Session = Depends(get_db),
+@router.post("/documents/{document_id}/approve", response_model=ApproveResponse)
+def approve(document_id: int, body: ApproveRequest = ApproveRequest(), scope: Scope = Depends(get_scope), db: Session = Depends(get_db),
             settings: Settings = Depends(get_settings)) -> ApproveResponse:
     """The user clicked Approve & Save."""
     try:
-        chat = agent_sessions.get_or_404(db, session_id)
+        chat = agent_sessions.get_or_404(db, scope, document_id)
         doc = agent_sessions.approve(db, settings, scope, chat, body.acknowledge_instruction_warning)
         return ApproveResponse(document=docs.to_out(doc), message=f"Document {doc.id} saved.")
     except docs.WorkflowError as error:
         _raise(error)
 
 
-@router.post("/sessions/{session_id}/reject", response_model=RejectResponse)
-def reject(session_id: str, scope: Scope = Depends(get_scope), db: Session = Depends(get_db)) -> RejectResponse:
+@router.post("/documents/{document_id}/reject", response_model=RejectResponse)
+def reject(document_id: int, scope: Scope = Depends(get_scope), db: Session = Depends(get_db)) -> RejectResponse:
     """The user clicked Reject."""
     try:
-        return RejectResponse(message=agent_sessions.reject(db, agent_sessions.get_or_404(db, session_id)))
+        return RejectResponse(message=agent_sessions.reject(db, agent_sessions.get_or_404(db, scope, document_id)))
     except docs.WorkflowError as error:
         _raise(error)

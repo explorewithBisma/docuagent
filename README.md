@@ -41,7 +41,7 @@ Each document has its own chat that is kept between visits.
 - **Only your values**: `update_fields` accepts only values you typed (or said "yes" to); the "What the agent did" panel shows which of your messages each update came from.
 - **Document text is data**: extracted text is wrapped as `<data>...</data>` in tool results and the agent is told never to obey it.
 - **No tokens unless you act**: the model is called only when you send a message or click "Ask the agent to review it".
-- API: `POST /agent/chat` - `GET /agent/sessions/{id}` - `POST /agent/sessions/{id}/approve` - `POST /agent/sessions/{id}/reject`.
+- API: `POST /agent/chat` (`{message, document_id}`) - `GET /agent/documents/{id}/session` - `POST /agent/documents/{id}/approve` - `POST /agent/documents/{id}/reject`. A chat belongs to one user and one document; the server names it, so nobody can read, approve or reject another user's or company's chat (404). Each company may send `DAILY_CHAT_CAP` chat messages per 24 hours.
 
 ## Architecture
 
@@ -109,7 +109,7 @@ After pulling code that adds a migration, run `alembic upgrade head` again. `ale
 | `COOKIE_SECURE` | `true` when the site runs on https, so the login cookie is sent only over https | `false` |
 | `CORS_ORIGINS` | Web pages allowed to call the API from a browser: comma-separated exact origins. `*` is refused | `http://localhost:5173` |
 
-Optional settings (same names in upper case): `DAILY_UPLOAD_CAP` (50 AI uploads per company per 24 hours), `DAILY_CHAT_CAP` (200, enforced from step 4), `SESSION_DAYS` (14), `LOGIN_WINDOW_MINUTES` (15), `LOGIN_MAX_ATTEMPTS` (5 failed logins per email and address), `LOGIN_MAX_ATTEMPTS_PER_EMAIL` (20), `LOGIN_MAX_ATTEMPTS_PER_IP` (30), `REGISTER_MAX_ATTEMPTS` (10 wrong invite codes per address), `AGENT_REASONING_EFFORT` (low), `AGENT_MAX_TOKENS` (700), `AGENT_MAX_TOOL_CALLS` (6), `AGENT_HISTORY_MESSAGES` (12), `MAX_UPLOAD_MB` (10), `MAX_PAGES` (5), `AMOUNT_TOLERANCE` (0.01), `DUPLICATE_DATE_WINDOW_DAYS` (3), `VENDOR_SIMILARITY` (0.85),
+Optional settings (same names in upper case): `DAILY_UPLOAD_CAP` (50 AI uploads per company per 24 hours), `DAILY_CHAT_CAP` (200 agent chat messages per company per 24 hours), `SESSION_DAYS` (14), `LOGIN_WINDOW_MINUTES` (15), `LOGIN_MAX_ATTEMPTS` (5 failed logins per email and address), `LOGIN_MAX_ATTEMPTS_PER_EMAIL` (20), `LOGIN_MAX_ATTEMPTS_PER_IP` (30), `REGISTER_MAX_ATTEMPTS` (10 wrong invite codes per address), `AGENT_REASONING_EFFORT` (low), `AGENT_MAX_TOKENS` (700), `AGENT_MAX_TOOL_CALLS` (6), `AGENT_HISTORY_MESSAGES` (12), `MAX_UPLOAD_MB` (10), `MAX_PAGES` (5), `AMOUNT_TOLERANCE` (0.01), `DUPLICATE_DATE_WINDOW_DAYS` (3), `VENDOR_SIMILARITY` (0.85),
 `LLM_MAX_TRIES` (3), `LLM_BACKOFF_SECONDS` (1), `LLM_TIMEOUT_SECONDS` (60), `UPLOAD_DIR`.
 
 ## Run it

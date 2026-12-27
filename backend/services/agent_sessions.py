@@ -20,24 +20,27 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def get_or_create(db: Session, session_id: str, document_id: Optional[int] = None) -> ChatSession:
-    chat = db.get(ChatSession, session_id)
+NO_CHAT = "There is no chat for this document yet."
+
+
+def get_or_create(db: Session, scope: Scope, document_id: int) -> ChatSession:
+    """The caller's chat about one of THEIR company's documents (made when it does not exist yet). The id is built here, so one user and one document
+    always mean one chat, and a chat never changes document (a new document is a new chat). Another company's document is a 404, like a missing one."""
+    docs.get_or_404(db, scope, document_id)
+    chat = scoped.get_chat(db, scope, scoped.chat_id(scope, document_id))
     if chat is None:
-        chat = ChatSession(id=session_id, document_id=document_id, messages=[], pending_action=None)
+        chat = ChatSession(id=scoped.chat_id(scope, document_id), company_id=scope.company_id, user_id=scope.user_id, document_id=document_id, messages=[],
+                           pending_action=None)
         db.add(chat)
-    elif document_id is not None and document_id != chat.document_id:      # the user switched to another document
-        if chat.document_id is not None:                                    # (a chat that had no document yet has nothing to mix up)
-            chat.messages = []                                              # fresh history: one document's chat is never sent to the model as history about another
-        chat.document_id = document_id
-        chat.pending_action = None
     db.flush()
     return chat
 
 
-def get_or_404(db: Session, session_id: str) -> ChatSession:
-    chat = db.get(ChatSession, session_id)
+def get_or_404(db: Session, scope: Scope, document_id: int) -> ChatSession:
+    """The caller's own chat about a document. Someone else's chat, a document of another company and a chat that was never started all answer the same 404."""
+    chat = scoped.get_chat(db, scope, scoped.chat_id(scope, document_id))
     if chat is None:
-        raise docs.WorkflowError(404, f"Chat session '{session_id}' was not found.")
+        raise docs.WorkflowError(404, NO_CHAT)
     return chat
 
 

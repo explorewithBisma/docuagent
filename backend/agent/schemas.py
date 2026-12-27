@@ -2,15 +2,18 @@
 
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.schemas import DocumentOut
 
 
 class ChatRequest(BaseModel):
-    session_id: str = Field(min_length=1, max_length=64)
+    """A message about one of the caller's documents. There is no session id: the server builds it from the login and the document, so a client cannot
+    name (or guess) anyone else's chat, and a request that tries to send one is refused."""
+    model_config = ConfigDict(extra="forbid")
+
     message: str = Field(min_length=1, max_length=2000)
-    document_id: Optional[int] = None
+    document_id: int
 
 
 class FieldChange(BaseModel):

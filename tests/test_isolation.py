@@ -16,7 +16,7 @@ from backend.api.documents import get_extractor
 from backend.llm.base import LLMRateLimitError
 from backend.llm.runner import ResilientExtractor
 from backend.main import app
-from backend.models import Document, UsageEvent, utcnow
+from backend.models import ChatSession, Document, UsageEvent, utcnow
 from backend.services import scope as scope_module
 from backend.services.scope import Scope
 from test_agent import ScriptedAgent, call, calls, say
@@ -91,8 +91,8 @@ LOGIN_ONLY = {("GET", "/auth/me")}
 DOCUMENT_ID_ROUTES = {("GET", "/documents/{document_id}"), ("GET", "/documents/{document_id}/file"), ("PATCH", "/documents/{document_id}"),
                       ("POST", "/documents/{document_id}/confirm")}
 DOCUMENT_ROUTES = {("POST", "/documents/upload"), ("GET", "/documents"), ("GET", "/documents/export.xlsx")}
-AGENT_ROUTES = {("POST", "/agent/chat"), ("GET", "/agent/sessions/{session_id}"), ("POST", "/agent/sessions/{session_id}/approve"),
-                ("POST", "/agent/sessions/{session_id}/reject")}
+AGENT_ROUTES = {("POST", "/agent/chat"), ("GET", "/agent/documents/{document_id}/session"), ("POST", "/agent/documents/{document_id}/approve"),
+                ("POST", "/agent/documents/{document_id}/reject")}
 CLASSIFIED = PUBLIC | LOGIN_ONLY | DOCUMENT_ID_ROUTES | DOCUMENT_ROUTES | AGENT_ROUTES
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -356,7 +356,7 @@ def test_the_usage_row_records_the_company_and_the_user(a, alice, sample_files, 
     assert (event.company_id, event.user_id, event.kind) == (alice.company_id, alice.user_id, "upload")
 
 
-# --- the agent only sees the caller's documents --------------------------------------------------------------------------------------------------
+# --- the agent: one chat per user and document, and only the caller's documents -------------------------------------------------------------------
 @pytest.fixture
 def agent(a, b):
     scripted = ScriptedAgent()
@@ -364,44 +364,188 @@ def agent(a, b):
     return scripted
 
 
-def chat(browser, message, document_id, session_id):
-    return browser.post("/agent/chat", json={"session_id": session_id, "message": message, "document_id": document_id})
+def chat(browser, message, document_id):
+    return browser.post("/agent/chat", json={"message": message, "document_id": document_id})
 
 
-def test_the_agent_cannot_read_change_or_ask_to_save_another_companys_document(a, b, agent, world):
+def chat_about(browser, document_id):
+    return browser.get(f"/agent/documents/{document_id}/session")
+
+
+def request_save(browser, agent, document_id, save_anyway=True):
+    agent.script = [calls(call("request_confirmation", {"document_id": document_id, "save_anyway": save_anyway})), say("Please approve.")]
+    body = chat(browser, "Please save it anyway", document_id).json()
+    assert body["pending_action"]["document_id"] == document_id
+    return body
+
+
+def chats_in_database(session) -> list[ChatSession]:
+    session.expire_all()
+    return list(session.scalars(select(ChatSession)))
+
+
+def test_the_server_builds_the_chat_id_and_a_client_cannot_choose_one(a, alice, agent, world):
+    agent.script = [say("Hello.")]
+    assert chat(a, "hi", world["a_draft"]).status_code == 200
+    assert chat_about(a, world["a_draft"]).json()["session_id"] == f"co{alice.company_id}-u{alice.user_id}-doc{world['a_draft']}"
+    for body in ({"session_id": "doc-1", "message": "hi", "document_id": world["a_draft"]}, {"message": "hi"}, {"message": "hi", "document_id": None}):
+        assert a.post("/agent/chat", json=body).status_code == 422                          # a chosen id, no document, an empty document: all refused
+
+
+def test_one_chat_per_user_and_document_two_documents_two_chats_two_users_two_chats(a, alice, agent, world, make_member, login_as, session):
+    colleague = login_as(make_member(alice))
+    agent.script = [say("One."), say("Two."), say("Three.")]
+    chat(a, "about the draft", world["a_draft"])
+    chat(a, "about the saved one", world["a_saved"])
+    chat(colleague, "my own question", world["a_draft"])
+    assert len(chats_in_database(session)) == 3
+    assert [m["content"] for m in chat_about(a, world["a_draft"]).json()["messages"]] == ["about the draft", "One."]
+    assert [m["content"] for m in chat_about(colleague, world["a_draft"]).json()["messages"]] == ["my own question", "Three."]       # a colleague has a chat of their own
+
+
+def test_company_b_cannot_start_a_chat_about_company_as_document(a, b, bob, agent, world, session):
+    agent.script = [say("should never run")]
+    response = chat(b, "Tell me about this document", world["a_draft"])
+    assert response.status_code == 404 and len(agent.script) == 1                           # the model was not even asked
+    assert same_answer(response, chat(b, "Tell me about this document", GONE), ids=(world["a_draft"], GONE))
+    assert chats_in_database(session) == [] and scope_module.count_recent(session, bob.scope, "chat") == 0               # no chat made, no allowance spent
+
+
+def test_company_b_cannot_read_clear_approve_or_reject_company_as_chat_or_request(a, b, agent, world, session):
+    request_save(a, agent, world["a_draft"])
+    mine = chat_about(a, world["a_draft"]).json()
+    for response in (chat_about(b, world["a_draft"]), b.post(f"/agent/documents/{world['a_draft']}/approve", json={"acknowledge_instruction_warning": True}),
+                     b.post(f"/agent/documents/{world['a_draft']}/reject")):
+        assert response.status_code == 404 and response.json() == {"detail": "There is no chat for this document yet."}
+    assert a.get(f"/documents/{world['a_draft']}").json()["status"] == "draft"              # the approval failed: still a draft
+    assert chat_about(a, world["a_draft"]).json() == mine                                    # the request is still waiting, the history untouched
+
+
+def test_company_b_gets_the_same_404_whether_or_not_company_a_has_a_chat(a, b, world):
+    assert same_answer(chat_about(b, world["a_draft"]), chat_about(b, GONE), ids=(world["a_draft"], GONE))
+    assert same_answer(b.post(f"/agent/documents/{world['a_draft']}/approve"), b.post(f"/agent/documents/{GONE}/approve"), ids=(world["a_draft"], GONE))
+
+
+def test_a_colleague_cannot_read_approve_or_reject_a_colleagues_chat_either(a, alice, agent, world, make_member, login_as):
+    colleague = login_as(make_member(alice))
+    request_save(a, agent, world["a_draft"])
+    assert chat_about(colleague, world["a_draft"]).status_code == 404
+    assert colleague.post(f"/agent/documents/{world['a_draft']}/approve").status_code == 404
+    assert colleague.post(f"/agent/documents/{world['a_draft']}/reject").status_code == 404
+    assert chat_about(a, world["a_draft"]).json()["pending_action"] is not None and a.get(f"/documents/{world['a_draft']}").json()["status"] == "draft"
+
+
+def test_saving_a_document_closes_the_waiting_request_in_every_colleagues_chat_of_that_company(a, alice, agent, world, make_member, login_as):
+    colleague = login_as(make_member(alice))
+    request_save(a, agent, world["a_draft"])
+    request_save(colleague, agent, world["a_draft"])
+    assert a.post(f"/documents/{world['a_draft']}/confirm", json={"override_issues": True}).status_code == 200      # saved on the review page
+    for browser in (a, colleague):
+        session_out = chat_about(browser, world["a_draft"]).json()
+        assert session_out["pending_action"] is None and "closed because the document was confirmed" in session_out["messages"][-1]["content"]
+
+
+def test_closing_save_requests_never_touches_another_companys_chats(a, bob, agent, world, session, settings):
+    from backend.services import documents as docs
+    request_save(a, agent, world["a_draft"])
+    docs._close_save_requests(session, bob.scope, world["a_draft"])                         # company B "closes" a request for A's document id
+    session.commit()                                                                        # (what confirm() does next: a change is only lost if nothing made it)
+    session.expire_all()
+    assert chat_about(a, world["a_draft"]).json()["pending_action"] is not None             # A's request is still waiting
+    assert all(m["role"] != "note" for m in chat_about(a, world["a_draft"]).json()["messages"])
+
+
+def test_an_old_chat_from_before_accounts_belongs_to_nobody(a, alice, world, session):
+    session.add(ChatSession(id=f"doc-{world['a_draft']}", company_id=alice.company_id, user_id=None, document_id=world["a_draft"], messages=[{"role": "user", "content": "old secret", "at": "x"}],
+                            pending_action={"document_id": world["a_draft"], "fields_hash": "x"}))
+    session.commit()
+    assert chat_about(a, world["a_draft"]).status_code == 404
+    assert "old secret" not in a.post(f"/agent/documents/{world['a_draft']}/approve").text
+
+
+def test_a_chat_lookup_matches_company_user_and_id_not_the_id_alone(a, alice, bob, world, make_member, login_as, session):
+    """The id already contains company and user, so the filters are a second lock: prove it with rows whose OWNER does not match the id they carry
+    (as a bug, a hand-edited database or a future change to the id format could produce)."""
+    colleague = make_member(alice)
+    for other_company, other_user in ((bob.company_id, bob.user_id), (alice.company_id, colleague.user_id), (alice.company_id, None), (bob.company_id, alice.user_id)):
+        session.query(ChatSession).delete()
+        session.add(ChatSession(id=scope_module.chat_id(alice.scope, world["a_draft"]), company_id=other_company, user_id=other_user, document_id=world["a_draft"],
+                                messages=[{"role": "user", "content": "someone else's words", "at": "x"}], pending_action=None))
+        session.commit()
+        assert scope_module.get_chat(session, alice.scope, scope_module.chat_id(alice.scope, world["a_draft"])) is None
+        response = chat_about(a, world["a_draft"])
+        assert response.status_code == 404 and "someone else's words" not in response.text
+
+
+def test_company_bs_agent_asking_about_company_as_document_learns_nothing(a, b, agent, world, session):
     number = {"document_id": world["a_draft"]}
     agent.script = [calls(call("get_document", number), call("validate_document", number, "c2"), call("check_duplicates", number, "c3")),
-                    calls(call("update_fields", {**number, "fields": {"vendor_name": "Hacked Ltd"}, "source_message": 0}, "c4"), call("request_confirmation", number, "c5")),
+                    calls(call("update_fields", {**number, "fields": {"vendor_name": "Hacked Ltd"}, "source_message": 0}, "c4"), call("request_confirmation", number, "c5"),
+                          call("extract_document", number, "c6")),
                     say("I could not find that document.")]
-    body = chat(b, "Hacked Ltd is the vendor of this one. Please save it.", world["a_draft"], "beta-chat").json()
-    assert [t["ok"] for t in body["tool_trace"]] == [False] * 5 and body["pending_action"] is None
+    body = chat(b, "Hacked Ltd is the vendor of Alpha's document. Please save it.", world["b_draft"]).json()          # B's own chat, B's own document
+    assert [t["ok"] for t in body["tool_trace"]] == [False] * 6 and body["pending_action"] is None
     assert not any(word in str(body) for word in ALPHA_ONLY)                                 # nothing of A's reached B, not even in an error text
+    assert not any(word in str(agent.seen) for word in ALPHA_ONLY)                           # nor was it ever shown to the model
     assert a.get(f"/documents/{world['a_draft']}").json()["data"]["vendor_name"] == "Blue Harbor Logistics"
 
 
 def test_the_agents_search_finds_only_the_callers_documents(a, b, agent, world):
     agent.script = [calls(call("search_documents", {})), say("Done.")]
-    body = chat(b, "What do I have?", world["b_draft"], "beta-chat").json()
+    body = chat(b, "What do I have?", world["b_draft"]).json()
     found = body["tool_trace"][0]
     assert found["ok"] and "1 document" in found["summary"]
     agent.script = [calls(call("search_documents", {"vendor": "Blue Harbor"})), say("None.")]
-    assert "0 document" in chat(b, "Anything from Blue Harbor?", world["b_draft"], "beta-chat").json()["tool_trace"][0]["summary"]
+    assert "0 document" in chat(b, "Anything from Blue Harbor?", world["b_draft"]).json()["tool_trace"][0]["summary"]
 
 
-def test_a_save_request_made_for_the_callers_own_document_still_works(a, agent, world):
-    number = {"document_id": world["a_draft"]}
-    agent.script = [calls(call("request_confirmation", {**number, "save_anyway": True})), say("Please approve.")]
-    body = chat(a, "Please save it anyway", world["a_draft"], "alpha-chat").json()
-    assert body["pending_action"]["document_id"] == world["a_draft"]
-    assert a.post("/agent/sessions/alpha-chat/approve").status_code == 200
+def test_a_save_request_for_the_callers_own_document_still_works_end_to_end(a, agent, world):
+    request_save(a, agent, world["a_draft"])
+    approved = a.post(f"/agent/documents/{world['a_draft']}/approve")
+    assert approved.status_code == 200 and a.get(f"/documents/{world['a_draft']}").json()["status"] == "confirmed"
 
 
-# --- the source guard: only services/scope.py may start a document query ------------------------------------------------------------------------------
+# --- the daily chat cap ----------------------------------------------------------------------------------------------------------------------------
+def test_a_company_can_spend_only_its_daily_chat_messages_and_the_other_company_is_not_affected(a, b, agent, world, settings, clock):
+    settings.daily_chat_cap = 2
+    agent.script = [say("1."), say("2."), say("other company.")]
+    assert chat(a, "one", world["a_draft"]).status_code == 200
+    clock["t"] += timedelta(hours=1)
+    assert chat(a, "two", world["a_saved"]).status_code == 200                               # (another document of the same company: the same allowance)
+    clock["t"] += timedelta(hours=1)
+    blocked = chat(a, "three", world["a_draft"])
+    assert blocked.status_code == 429 and "2 chats" in blocked.json()["detail"] and 22 * 3600 <= int(blocked.headers["Retry-After"]) <= 22 * 3600 + 1
+    assert chat(b, "hello", world["b_draft"]).status_code == 200                              # B has its own allowance
+    assert [m["content"] for m in chat_about(a, world["a_draft"]).json()["messages"]] == ["one", "1."]          # the blocked message was not stored
+    clock["t"] += timedelta(hours=23)
+    agent.script = [say("again.")]
+    assert chat(a, "later", world["a_draft"]).status_code == 200
+
+
+def test_a_chat_message_whose_model_call_fails_still_counts(a, alice, agent, world, settings, session):
+    from backend.llm.base import LLMRateLimitError
+    settings.daily_chat_cap = 1
+    agent.script = [LLMRateLimitError("busy")]
+    assert chat(a, "one", world["a_draft"]).status_code == 503
+    assert chat(a, "two", world["a_draft"]).status_code == 429
+    assert scope_module.count_recent(session, alice.scope, "chat") == 1
+
+
+def test_approve_and_reject_cost_no_allowance_and_the_two_allowances_are_separate(a, alice, agent, world, settings, session):
+    settings.daily_chat_cap = 1
+    settings.daily_upload_cap = 1
+    request_save(a, agent, world["a_draft"], save_anyway=True)                              # uses the one chat message
+    assert a.post(f"/agent/documents/{world['a_draft']}/approve").status_code == 200       # still works at the cap
+    assert chat(a, "more", world["a_saved"]).status_code == 429
+    assert scope_module.count_recent(session, alice.scope, "upload") == 2                    # (the world's two Alpha uploads: a different kind, a different allowance)
+
+
+# --- the source guard: only services/scope.py may start a document or chat query ------------------------------------------------------------------
 DOCUMENT_QUERY = re.compile(r"select\(\s*Document\b|select_from\(\s*Document\b|\.get\(\s*Document\b|\.query\(\s*Document\b|update\(\s*Document\b|delete\(\s*Document\b"
                             r"|\bjoin\(\s*Document\b|Document\.__table__|(?i:\b(from|join|update|into)\s+documents\b)")
-CHAT_QUERY = re.compile(r"select\(\s*ChatSession\b|\.get\(\s*ChatSession\b|\.query\(\s*ChatSession\b|select_from\(\s*ChatSession\b")
-# Chat queries still read every chat. Step 4 (scope the agent) removes these two files from the list and this test then covers chats too.
-CHATS_NOT_SCOPED_YET = {"backend/services/agent_sessions.py", "backend/services/documents.py"}
+CHAT_QUERY = re.compile(r"select\(\s*ChatSession\b|select_from\(\s*ChatSession\b|\.get\(\s*ChatSession\b|\.query\(\s*ChatSession\b|update\(\s*ChatSession\b|delete\(\s*ChatSession\b"
+                        r"|\bjoin\(\s*ChatSession\b|ChatSession\.__table__|(?i:\b(from|join|update|into)\s+chat_sessions\b)")
+CHATS_NOT_SCOPED_YET: set[str] = set()                                                      # step 4 emptied it: no file may query chats by itself any more
 SCOPE_MODULE = "backend/services/scope.py"
 
 
@@ -417,29 +561,33 @@ def code_only(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(("#", '"""')))
 
 
-def test_the_guard_pattern_catches_every_way_of_starting_a_document_query():
+def test_the_guard_patterns_catch_every_way_of_starting_a_document_or_chat_query():
     for bad in ("select(Document)", "select( Document ).where", "session.get(Document, 1)", "db.get( Document, x)", "session.query(Document)", "select(Document.id)",
                 "select(func.count()).select_from(Document)", "update(Document)", "delete(Document)", "q.join(Document, a)", "Document.__table__", "SELECT * FROM documents",
                 "text('delete from documents')"):
         assert DOCUMENT_QUERY.search(bad), bad
     for fine in ("scoped.documents(scope)", "doc: Document", "Document(company_id=1)", "isinstance(x, Document)", "DocumentOut(", "select(UsageEvent.at)"):
         assert not DOCUMENT_QUERY.search(fine), fine
+    for bad in ("select(ChatSession)", "select( ChatSession ).where", "db.get(ChatSession, id)", "session.query(ChatSession)", "select(ChatSession.id)", "update(ChatSession)",
+                "delete(ChatSession)", "q.join(ChatSession, a)", "ChatSession.__table__", "SELECT * FROM chat_sessions", "text('delete from chat_sessions')"):
+        assert CHAT_QUERY.search(bad), bad
+    for fine in ("chat: ChatSession", "ChatSession(id=x)", "scoped.chats(scope)", "scoped.get_chat(db, scope, id)", "list[ChatSession]"):
+        assert not CHAT_QUERY.search(fine), fine
 
 
-def test_only_the_scope_module_starts_document_queries():
-    offenders = [f"{name}: {m.group(0)}" for name, text in python_files() if name != SCOPE_MODULE for m in DOCUMENT_QUERY.finditer(code_only(text))]
-    assert not offenders, "Start document queries with backend.services.scope (documents / get_document / find_by_hash): " + "; ".join(offenders)
+def test_only_the_scope_module_starts_document_or_chat_queries():
+    offenders = [f"{name}: {m.group(0)}" for name, text in python_files() if name != SCOPE_MODULE
+                 for pattern in (DOCUMENT_QUERY, CHAT_QUERY) for m in pattern.finditer(code_only(text))]
+    assert not offenders, "Start document and chat queries with backend.services.scope (documents / get_document / find_by_hash / chats / get_chat): " + "; ".join(offenders)
 
 
-def test_the_scope_module_is_where_document_queries_live():
-    text = dict(python_files())[SCOPE_MODULE]
-    assert DOCUMENT_QUERY.search(code_only(text))                                                # if this fails the guard above guards nothing
+def test_the_list_of_files_that_still_query_chats_by_themselves_is_empty():
+    assert CHATS_NOT_SCOPED_YET == set()
 
 
-def test_chat_queries_are_confined_to_the_two_files_step_4_will_scope():
-    offenders = [name for name, text in python_files() if CHAT_QUERY.search(code_only(text)) and name not in CHATS_NOT_SCOPED_YET]
-    assert not offenders, f"{offenders}: chats are scoped in step 4; do not add more unscoped chat queries"
-    assert all(CHAT_QUERY.search(code_only(dict(python_files())[name])) for name in CHATS_NOT_SCOPED_YET), "a file left the list: shrink CHATS_NOT_SCOPED_YET"
+def test_the_scope_module_is_where_document_and_chat_queries_live():
+    text = code_only(dict(python_files())[SCOPE_MODULE])
+    assert DOCUMENT_QUERY.search(text) and CHAT_QUERY.search(text)                          # if this fails the guard above guards nothing
 
 
 def test_a_scope_is_two_plain_numbers_from_the_login(alice):

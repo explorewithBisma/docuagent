@@ -133,7 +133,9 @@ class ChatSession(Base):
     waiting for the user's Approve click (the agent can only create it, never approve it)."""
     __tablename__ = "chat_sessions"
 
-    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)                       # built by the SERVER: co<company>-u<user>-doc<document> (never chosen by a client)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)     # read ONLY through backend/services/scope.py
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)   # NULL = an old chat nobody owns yet (no lookup matches it)
     document_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     messages: Mapped[list[Any]] = mapped_column(JSON, default=list)
     pending_action: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
