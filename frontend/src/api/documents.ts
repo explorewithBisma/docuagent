@@ -2,7 +2,8 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { DocumentPatch } from '../lib/documentForm'
-import { apiGet, apiPatch, apiPost } from './client'
+import { saveBlob } from '../lib/saveBlob'
+import { apiDownload, apiGet, apiPatch, apiPost } from './client'
 import type { components } from './schema'
 
 export type DocumentSummary = components['schemas']['DocumentSummary']
@@ -11,6 +12,8 @@ export type DocumentDetail = components['schemas']['DocumentOut']
 export type Issue = components['schemas']['Issue']
 export type DuplicateMatch = components['schemas']['DuplicateMatch']
 export type UploadResult = components['schemas']['UploadResponse']
+
+export type ExportStatus = components['schemas']['ExportStatus']
 
 export const DOCUMENT_STATUSES: readonly DocumentStatus[] = ['draft', 'confirmed']
 
@@ -87,6 +90,27 @@ export function useUploadDocument() {
     onSuccess: ({ document }) => {
       queryClient.setQueryData(documentKey(document.id), document) // the review page can show it at once
       void queryClient.invalidateQueries({ queryKey: ['documents'] }) // and the list will include it
+    },
+  })
+}
+
+/** The export's status for the list's current filter: no filter means ALL (the API itself defaults to confirmed only, so the page must say so). */
+export const exportStatusFor = (status: DocumentStatus | undefined): ExportStatus => status ?? 'all'
+
+/** The name used when the backend does not suggest one (e.g. a proxy removed the header): same pattern, the user's local date. */
+export function fallbackExportName(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `docuagent-export-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.xlsx`
+}
+
+/** GET /documents/export.xlsx for the given status, then the browser's save dialog. Read-only on the server; no AI. */
+export function useExportDocuments() {
+  return useMutation({
+    mutationFn: async (status: ExportStatus) => {
+      const { blob, filename } = await apiDownload('/documents/export.xlsx', { query: { status } })
+      const name = filename ?? fallbackExportName()
+      saveBlob(blob, name)
+      return name
     },
   })
 }

@@ -73,16 +73,16 @@ function buildUrl(path: string, params?: object, query?: object): string {
   return `${API_URL}${filled}${text ? `?${text}` : ''}`
 }
 
-async function request<P extends PathsFor<M>, M extends Method>(method: M, path: P, options: RequestOptions<P, M> = {}): Promise<ResponseOf<P, M>> {
-  const isForm = options.body instanceof FormData
+/** Sends the request and returns the OK response; anything else becomes an ApiError with a readable message. Shared by JSON calls and file downloads. */
+async function fetchOk(method: Method, url: string, init: { body?: unknown; signal?: AbortSignal } = {}): Promise<Response> {
+  const isForm = init.body instanceof FormData
   let response: Response
   try {
-    // (the conditional types are unresolved inside this generic function, so they are cast here; the public signatures stay fully typed)
-    response = await fetch(buildUrl(path, options.params as object | undefined, options.query as object | undefined), {
+    response = await fetch(url, {
       method: method.toUpperCase(),
-      headers: options.body === undefined || isForm ? undefined : { 'Content-Type': 'application/json' },
-      body: options.body === undefined ? undefined : isForm ? (options.body as FormData) : JSON.stringify(options.body),
-      signal: options.signal,
+      headers: init.body === undefined || isForm ? undefined : { 'Content-Type': 'application/json' },
+      body: init.body === undefined ? undefined : isForm ? (init.body as FormData) : JSON.stringify(init.body),
+      signal: init.signal,
     })
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
@@ -93,7 +93,26 @@ async function request<P extends PathsFor<M>, M extends Method>(method: M, path:
     const detail = body && typeof body === 'object' && 'detail' in body ? (body as { detail: unknown }).detail : undefined
     throw new ApiError(errorText(detail, `The backend answered HTTP ${response.status}.`), response.status, detail)
   }
+  return response
+}
+
+async function request<P extends PathsFor<M>, M extends Method>(method: M, path: P, options: RequestOptions<P, M> = {}): Promise<ResponseOf<P, M>> {
+  // (the conditional types are unresolved inside this generic function, so they are cast here; the public signatures stay fully typed)
+  const url = buildUrl(path, options.params as object | undefined, options.query as object | undefined)
+  const response = await fetchOk(method, url, { body: options.body, signal: options.signal })
   return (await response.json()) as ResponseOf<P, M>
+}
+
+/** The file name from a Content-Disposition header (`attachment; filename="x.xlsx"`), or undefined. Only a plain name is accepted: no path parts. */
+export function filenameFromDisposition(header: string | null): string | undefined {
+  const name = header?.match(/filename="?([^";]+)"?/i)?.[1]?.trim()
+  return name && !/[\\/]/.test(name) ? name : undefined
+}
+
+/** A file download (GET): the bytes and the name the backend suggested. Typed from the schema like the JSON calls. */
+export async function apiDownload<P extends PathsFor<'get'>>(path: P, options: Pick<RequestOptions<P, 'get'>, 'query' | 'signal'> = {}): Promise<{ blob: Blob; filename: string | undefined }> {
+  const response = await fetchOk('get', buildUrl(path, undefined, options.query as object | undefined), { signal: options.signal })
+  return { blob: await response.blob(), filename: filenameFromDisposition(response.headers.get('Content-Disposition')) }
 }
 
 export const apiGet = <P extends PathsFor<'get'>>(path: P, options?: RequestOptions<P, 'get'>) => request('get', path, options)

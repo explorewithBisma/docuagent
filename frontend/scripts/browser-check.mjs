@@ -72,8 +72,19 @@ async function saveAnyway(page) {
   await page.waitForFunction(() => document.body.innerText.includes('It will be saved with 2 errors'), { timeout: 3000 })
 }
 
+/** Press "Export to Excel" (no status filter, so the page must ask for status=all). A held answer keeps the busy state on screen; an error shows the alert. */
+async function exportThen(page, expected) {
+  await (await button(page, 'Export to Excel')).click()
+  await page.waitForFunction((text) => document.body.innerText.includes(text), { timeout: 3000 }, expected)
+}
+
 const scenarios = [
   { name: 'documents list', url: '/documents', shows: 'Old' },
+  { name: 'documents list, export busy', url: '/documents', shows: 'Old', export: 'hold', after: async (p) => {
+    await exportThen(p, 'Exporting…')
+    expect(await disabled(p, 'Exporting…'), '"Exporting…" to be disabled while the file is made')
+  } },
+  { name: 'documents list, export error', url: '/documents', shows: 'Old', export: '500', after: (p) => exportThen(p, 'Could not export to Excel.') },
   { name: 'upload', url: '/upload', shows: 'Choose file' },
   { name: 'review page, tick before Confirm', url: '/documents/5', shows: 'I checked the original document', after: (p) => tickThen(p, 'Confirm') },
   { name: 'review page, save anyway with errors', url: '/documents/5', shows: 'Save anyway, even though the errors above are still there', doc: errorDoc, after: saveAnyway },
@@ -108,7 +119,12 @@ try {
         mock: (req, url, ctx) => {
           const path = url.pathname
           if (path === '/documents') ctx.respond(req, 200, list)
-          else if (path === '/documents/5') ctx.respond(req, 200, scenario.doc ?? doc)
+          else if (path === '/documents/export.xlsx') {
+            if (url.searchParams.get('status') !== 'all') return false // the unfiltered list must export ALL documents: anything else is blocked and fails the run
+            if (scenario.export === 'hold') ctx.hold(req)
+            else if (scenario.export === '500') ctx.respond(req, 500, { detail: { message: 'The export failed.', errors: [`disk ${LONG}`] } })
+            else return false // no download is ever started by a browser check
+          } else if (path === '/documents/5') ctx.respond(req, 200, scenario.doc ?? doc)
           else if (path === '/agent/sessions/doc-5') ctx.respond(req, 200, { session_id: 'doc-5', document_id: 5, messages, pending_action: scenario.pending ?? null })
           else if (path === '/agent/chat' && scenario.chat === 'hold') ctx.hold(req)
           else if (path === '/agent/chat' && scenario.chat === '503') ctx.respond(req, 503, { detail: { message: 'The model is busy.', errors: [`429 ${LONG}`] } })

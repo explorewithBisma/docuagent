@@ -1,16 +1,18 @@
 """The HTTP endpoints. Thin: they read the request, call backend.services.documents and shape the response."""
 
+from datetime import date
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 
 from backend.config import Settings, get_settings
 from backend.database import get_db
 from backend.llm.runner import ResilientExtractor, build_extractor
-from backend.schemas import ConfirmRequest, DocumentOut, DocumentStatus, DocumentSummary, UploadResponse
+from backend.schemas import ConfirmRequest, DocumentOut, DocumentStatus, DocumentSummary, ExportStatus, UploadResponse
 from backend.services import documents as service
+from backend.services import export as export_service
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -39,6 +41,21 @@ async def upload_document(file: UploadFile = File(...), session: Session = Depen
 @router.get("", response_model=list[DocumentSummary])
 def list_documents(status: Optional[DocumentStatus] = Query(None), session: Session = Depends(get_db)) -> list[DocumentSummary]:
     return [service.to_summary(d) for d in service.list_documents(session, status.value if status else None)]
+
+
+@router.get("/export.xlsx", responses={200: {"description": "An Excel workbook", "content": {export_service.XLSX_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}}}})
+def export_documents(status: ExportStatus = Query(ExportStatus.confirmed, description="draft, confirmed or all; confirmed by default"),
+                     date_from: Optional[date] = Query(None, description="Invoice date from (YYYY-MM-DD), inclusive"),
+                     date_to: Optional[date] = Query(None, description="Invoice date to (YYYY-MM-DD), inclusive"),
+                     session: Session = Depends(get_db)) -> Response:
+    """The documents as an Excel file: sheet "Invoices" (one row per document) and sheet "Line items". Declared BEFORE /{document_id} so the
+    path is not taken for a document number."""
+    try:
+        documents = export_service.select_documents(session, export_service.ExportFilters(status, date_from, date_to))
+    except service.WorkflowError as error:
+        _raise(error)
+    return Response(export_service.build_workbook(documents), media_type=export_service.XLSX_MEDIA_TYPE,
+                    headers={"Content-Disposition": f'attachment; filename="{export_service.export_filename()}"', "Cache-Control": "no-store"})
 
 
 @router.get("/{document_id}", response_model=DocumentOut)

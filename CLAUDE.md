@@ -96,6 +96,12 @@ within 3 days), edit with PATCH (re-validated), confirm, a Streamlit UI (since r
 Endpoints: `POST /documents/upload`, `GET /documents`, `GET /documents/{id}`, `GET /documents/{id}/file`, `PATCH /documents/{id}`, `POST /documents/{id}/confirm`, `GET /health`.
 Not built: migrations (tables are created on start-up), auth, deployment.
 
+## Excel export (Task 22; code in `backend/services/export.py`, route in `backend/api/documents.py`)
+- `GET /documents/export.xlsx?status=&date_from=&date_to=`: sheets "Invoices" and "Line items" (openpyxl, in `requirements.txt`). **Default is confirmed documents only**; `status=all` adds drafts; the dates filter the INVOICE date, inclusive. The React button exports what the Status filter shows (no filter = `all`).
+- The route MUST be declared before `/documents/{document_id}`, or "export.xlsx" is taken for an id (a test guards it). CORS exposes `Content-Disposition` so the page can read the file name.
+- **Formula injection**: every text cell goes through `safe_text` (a leading `'` for text starting with `= + - @ tab CR`) and is written as a string cell. Never write a document value to a cell any other way. Numbers stay numbers (negative totals are fine); dates are real dates (`yyyy-mm-dd`), amounts use `#,##0.00`.
+- **Login later**: `ExportFilters` and `select_documents` are the ONE place to add the company/user scope. Add the field to `ExportFilters` and one `where` there; the route, the sheets and the button do not change.
+
 ## Phase 2 (done)
 Agent loop with function calling (7 tools: get_document, extract_document, validate_document, check_duplicates, update_fields, request_confirmation, search_documents),
 chat sessions in the DB, `POST /agent/chat`, `GET /agent/sessions/{id}`, `POST /agent/sessions/{id}/approve|reject`, an Agent chat page (now in React) with

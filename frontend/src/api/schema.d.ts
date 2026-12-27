@@ -41,6 +41,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/documents/export.xlsx": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Documents
+         * @description The documents as an Excel file: sheet "Invoices" (one row per document) and sheet "Line items". Declared BEFORE /{document_id} so the
+         *     path is not taken for a document number.
+         */
+        get: operations["export_documents_documents_export_xlsx_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/documents/{document_id}": {
         parameters: {
             query?: never;
@@ -344,6 +365,12 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /**
+         * ExportStatus
+         * @description Which documents the Excel export includes; `all` is draft + confirmed.
+         * @enum {string}
+         */
+        ExportStatus: "draft" | "confirmed" | "all";
         /** FieldChange */
         FieldChange: {
             /** Field */
@@ -590,6 +617,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DocumentSummary"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_documents_documents_export_xlsx_get: {
+        parameters: {
+            query?: {
+                /** @description draft, confirmed or all; confirmed by default */
+                status?: components["schemas"]["ExportStatus"];
+                /** @description Invoice date from (YYYY-MM-DD), inclusive */
+                date_from?: string | null;
+                /** @description Invoice date to (YYYY-MM-DD), inclusive */
+                date_to?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description An Excel workbook */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
                 };
             };
             /** @description Validation Error */

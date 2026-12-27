@@ -1,5 +1,5 @@
 import { Link, useLocation, useSearchParams } from 'react-router'
-import { DOCUMENT_STATUSES, parseStatus, useDocuments, type DocumentSummary } from '../api/documents'
+import { DOCUMENT_STATUSES, exportStatusFor, parseStatus, useDocuments, useExportDocuments, type DocumentSummary } from '../api/documents'
 import StatusBadge from '../components/StatusBadge'
 import { formatDate, formatDateTime, formatMoney } from '../lib/format'
 import { STATUS_LABELS } from '../lib/status'
@@ -53,8 +53,10 @@ export default function DocumentsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const status = parseStatus(searchParams.get('status')) // the URL is the single source of truth, so refresh and the back button keep the filter
   const documents = useDocuments(status)
+  const exporter = useExportDocuments()
 
   function chooseStatus(value: string) {
+    exporter.reset() // the last export's note belongs to the filter it was made with
     setSearchParams(value === 'all' ? {} : { status: value }) // a new history entry, so "back" returns to the previous filter
   }
 
@@ -88,8 +90,29 @@ export default function DocumentsPage() {
           >
             {documents.isFetching && !documents.isPending ? 'Refreshing…' : 'Refresh'}
           </button>
+          {/* exports what the Status filter shows (All = draft and confirmed); the API alone would give confirmed only */}
+          <button
+            type="button"
+            onClick={() => exporter.mutate(exportStatusFor(status))}
+            disabled={exporter.isPending}
+            className="rounded border border-slate-300 bg-white px-3 py-1 text-sm hover:bg-slate-100 disabled:opacity-50"
+          >
+            {exporter.isPending ? 'Exporting…' : 'Export to Excel'}
+          </button>
         </div>
       </div>
+
+      {exporter.isError && (
+        <div role="alert" className="mt-4 rounded border border-red-300 bg-red-50 p-4 text-red-800">
+          <p className="font-medium">Could not export to Excel.</p>
+          <p className="mt-1 text-sm whitespace-pre-line">{exporter.error.message}</p>
+        </div>
+      )}
+      {exporter.isSuccess && (
+        <p role="status" className="mt-4 text-sm text-green-800">
+          Exported {exporter.data}. Check your downloads.
+        </p>
+      )}
 
       <div className="mt-6">
         {documents.isPending && (

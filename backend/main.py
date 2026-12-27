@@ -22,7 +22,8 @@ app = FastAPI(title="DocuAgent", version="0.1.0", description="Reads invoices an
 def add_cors(application: FastAPI, settings: Settings) -> None:
     """Lets the web pages named in CORS_ORIGINS call the API from a browser. Only those exact origins; no wildcard, no cookies."""
     application.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list, allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
-                               allow_headers=["Content-Type"])
+                               allow_headers=["Content-Type"],
+                               expose_headers=["Content-Disposition"])          # so the page can read the suggested file name of an export
 
 
 add_cors(app, get_settings())

@@ -101,6 +101,13 @@ class DocumentStatus(str, Enum):
     confirmed = "confirmed"
 
 
+class ExportStatus(str, Enum):
+    """Which documents the Excel export includes; `all` is draft + confirmed."""
+    draft = "draft"
+    confirmed = "confirmed"
+    all = "all"
+
+
 class DocumentOut(BaseModel):
     id: int
     status: DocumentStatus

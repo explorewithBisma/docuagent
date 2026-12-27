@@ -20,6 +20,7 @@ Not built yet: n8n, RAG / invoice analytics, an MCP server, authentication, depl
   - *possible*: similar vendor + same total + dates within 3 days (configurable).
 - **Review and confirm**: edit any field (it is re-validated), then **Confirm & Save** (draft -> confirmed). An exact duplicate can never be saved; error-level issues need an explicit "save anyway".
 - **Instruction-like text**: if the vendor name, tax ID, invoice number or currency reads like an instruction (a phrase such as "ignore previous", or more than 8 words), that is a warning, and saving needs one more step: check the original document and tick **I checked the original document**. The backend refuses to save without it, from every page. The same phrases in a line-item description only show a warning. Other warnings never block.
+- **Export to Excel**: the **Export to Excel** button on the Documents page (or `GET /documents/export.xlsx`) downloads `docuagent-export-YYYY-MM-DD.xlsx` with two sheets: **Invoices** (one row per document: id, document type, vendor, tax ID, invoice number, invoice date, due date, currency, subtotal, tax, total, status, confirmed at in UTC) and **Line items** (one row per line, with its document id and invoice number). Dates are real Excel dates and amounts are numbers with 2 decimals; the header row is bold and frozen, with an auto-filter. The API exports **confirmed documents only** by default; optional filters: `status=draft|confirmed|all`, `date_from` and `date_to` (invoice date, inclusive, `YYYY-MM-DD`). The button exports what the page's Status filter shows (All = draft and confirmed). Text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so Excel never runs document text as a formula. No AI is involved.
 - **Resilient**: a rate limit (429) or timeout is retried up to 3 times with exponential backoff (it honours the provider's own "try again in 14 s" hint), then the other provider is tried. If both fail, the UI says so clearly.
 
 ## The agent (Phase 2)
@@ -147,7 +148,7 @@ The backend address comes from `VITE_API_URL` (default `http://localhost:8000`; 
 If the page says the backend cannot be reached, check that uvicorn is running and that `CORS_ORIGINS` in the backend's `.env` includes the address in your browser's address bar.
 TypeScript is pinned to 5.9 because `openapi-typescript` does not support TypeScript 7 yet.
 
-API: `POST /documents/upload` - `GET /documents` - `GET /documents/{id}` - `GET /documents/{id}/file` - `PATCH /documents/{id}` - `POST /documents/{id}/confirm` - `GET /health`.
+API: `POST /documents/upload` - `GET /documents` - `GET /documents/{id}` - `GET /documents/{id}/file` - `PATCH /documents/{id}` - `POST /documents/{id}/confirm` - `GET /documents/export.xlsx` - `GET /health`.
 
 ## Tests
 
