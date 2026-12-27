@@ -21,6 +21,7 @@ Not built yet: n8n, RAG / invoice analytics, an MCP server, authentication, depl
 - **Review and confirm**: edit any field (it is re-validated), then **Confirm & Save** (draft -> confirmed). An exact duplicate can never be saved; error-level issues need an explicit "save anyway".
 - **Instruction-like text**: if the vendor name, tax ID, invoice number or currency reads like an instruction (a phrase such as "ignore previous", or more than 8 words), that is a warning, and saving needs one more step: check the original document and tick **I checked the original document**. The backend refuses to save without it, from every page. The same phrases in a line-item description only show a warning. Other warnings never block.
 - **Export to Excel**: the **Export to Excel** button on the Documents page (or `GET /documents/export.xlsx`) downloads `docuagent-export-YYYY-MM-DD.xlsx` with two sheets: **Invoices** (one row per document: id, document type, vendor, tax ID, invoice number, invoice date, due date, currency, subtotal, tax, total, status, confirmed at in UTC) and **Line items** (one row per line, with its document id and invoice number). Dates are real Excel dates and amounts are numbers with 2 decimals; the header row is bold and frozen, with an auto-filter. The API exports **confirmed documents only** by default; optional filters: `status=draft|confirmed|all`, `date_from` and `date_to` (invoice date, inclusive, `YYYY-MM-DD`). The button exports what the page's Status filter shows (All = draft and confirmed). Text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so Excel never runs document text as a formula. No AI is involved.
+- **Accounts** (step 2 of Tasks 23-24, in progress): `POST /auth/register` (creates a user and their company; **closed unless `REGISTRATION_OPEN=true`**, and needs `INVITE_CODE` when one is set; a company name or tax ID that reads like an instruction is refused), `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`. Passwords are stored as argon2id hashes (10-128 characters). A login is a random token in an `HttpOnly`, `SameSite=Lax` cookie; only its hash is stored, and logout deletes it at once. Failed logins are limited (429 with `Retry-After`) and every failure gets the same answer. A request that changes something must come from one of `CORS_ORIGINS`. **The document and agent endpoints do not require a login yet (that is step 3).**
 - **Resilient**: a rate limit (429) or timeout is retried up to 3 times with exponential backoff (it honours the provider's own "try again in 14 s" hint), then the other provider is tried. If both fail, the UI says so clearly.
 
 ## The agent (Phase 2)
@@ -103,9 +104,12 @@ After pulling code that adds a migration, run `alembic upgrade head` again. `ale
 | `GROQ_MODEL` | Groq vision model | `qwen/qwen3.8-27b` |
 | `GROQ_MAX_TOKENS` | Output tokens per Groq call (the free tier allows 1,000 per minute) | `1000` |
 | `DATABASE_URL` | SQLAlchemy URL: `sqlite:///./docuagent.db` or your Neon Postgres URL | SQLite file |
+| `REGISTRATION_OPEN` | `false`: nobody can register. `true`: anyone can (or only people who know `INVITE_CODE`, when it is set) | `false` |
+| `INVITE_CODE` | Optional code to type at registration (only used when registration is open). Choose a long random one | empty |
+| `COOKIE_SECURE` | `true` when the site runs on https, so the login cookie is sent only over https | `false` |
 | `CORS_ORIGINS` | Web pages allowed to call the API from a browser: comma-separated exact origins. `*` is refused | `http://localhost:5173` |
 
-Optional settings (same names in upper case): `AGENT_REASONING_EFFORT` (low), `AGENT_MAX_TOKENS` (700), `AGENT_MAX_TOOL_CALLS` (6), `AGENT_HISTORY_MESSAGES` (12), `MAX_UPLOAD_MB` (10), `MAX_PAGES` (5), `AMOUNT_TOLERANCE` (0.01), `DUPLICATE_DATE_WINDOW_DAYS` (3), `VENDOR_SIMILARITY` (0.85),
+Optional settings (same names in upper case): `SESSION_DAYS` (14), `LOGIN_WINDOW_MINUTES` (15), `LOGIN_MAX_ATTEMPTS` (5 failed logins per email and address), `LOGIN_MAX_ATTEMPTS_PER_EMAIL` (20), `LOGIN_MAX_ATTEMPTS_PER_IP` (30), `REGISTER_MAX_ATTEMPTS` (10 wrong invite codes per address), `AGENT_REASONING_EFFORT` (low), `AGENT_MAX_TOKENS` (700), `AGENT_MAX_TOOL_CALLS` (6), `AGENT_HISTORY_MESSAGES` (12), `MAX_UPLOAD_MB` (10), `MAX_PAGES` (5), `AMOUNT_TOLERANCE` (0.01), `DUPLICATE_DATE_WINDOW_DAYS` (3), `VENDOR_SIMILARITY` (0.85),
 `LLM_MAX_TRIES` (3), `LLM_BACKOFF_SECONDS` (1), `LLM_TIMEOUT_SECONDS` (60), `UPLOAD_DIR`.
 
 ## Run it
@@ -152,7 +156,7 @@ The backend address comes from `VITE_API_URL` (default `http://localhost:8000`; 
 If the page says the backend cannot be reached, check that uvicorn is running and that `CORS_ORIGINS` in the backend's `.env` includes the address in your browser's address bar.
 TypeScript is pinned to 5.9 because `openapi-typescript` does not support TypeScript 7 yet.
 
-API: `POST /documents/upload` - `GET /documents` - `GET /documents/{id}` - `GET /documents/{id}/file` - `PATCH /documents/{id}` - `POST /documents/{id}/confirm` - `GET /documents/export.xlsx` - `GET /health`.
+API: `POST /documents/upload` - `GET /documents` - `GET /documents/{id}` - `GET /documents/{id}/file` - `PATCH /documents/{id}` - `POST /documents/{id}/confirm` - `GET /documents/export.xlsx` - `GET /health` - `POST /auth/register` - `POST /auth/login` - `POST /auth/logout` - `GET /auth/me`.
 
 ## Tests
 

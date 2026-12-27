@@ -1,10 +1,12 @@
-"""SQLAlchemy table for an uploaded document. The extracted data, the issues and the duplicate result are stored as JSON;
+"""SQLAlchemy tables: an uploaded document, an agent chat, and (Task 23) companies, users, memberships, login sessions and login attempts.
+
+The document table. The extracted data, the issues and the duplicate result are stored as JSON;
 the few fields the duplicate check searches on (normalised vendor and invoice number, total, date) are also real columns."""
 
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import JSON, DateTime, Float, Integer, String
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
@@ -53,6 +55,63 @@ class Document(Base):
 
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     confirmed_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+
+
+class Company(Base):
+    """A workspace. All data will belong to one (Task 23 steps 3-4); today only the account tables use it. `name` and `tax_id` are typed by the user."""
+    __tablename__ = "companies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(200))
+    tax_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True, index=True)             # trimmed and lower-cased before it is stored or looked up
+    password_hash: Mapped[str] = mapped_column(String(255))                              # argon2id; the password itself is never stored
+    display_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class Membership(Base):
+    """A user belongs to a company. One company per user for now (unique user_id); drop `uq_memberships_user_id` to allow several later."""
+    __tablename__ = "memberships"
+    __table_args__ = (UniqueConstraint("user_id", name="uq_memberships_user_id"), UniqueConstraint("company_id", "user_id", name="uq_memberships_company_id_user_id"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    role: Mapped[str] = mapped_column(String(16), default="owner")                       # owner | member
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class AuthSession(Base):
+    """One login. The browser holds a random token in an HttpOnly cookie; only its SHA-256 is stored here, so a copy of the database cannot be used to log in.
+    Logout deletes the row, which ends the login at once."""
+    __tablename__ = "auth_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"))                  # the active company (several per user are possible later)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class AuthAttempt(Base):
+    """A FAILED login (kind "login") or a wrong invite code (kind "register"), kept for the length of the rate-limit window."""
+    __tablename__ = "auth_attempts"
+    __table_args__ = (Index("ix_auth_attempts_kind_ip_at", "kind", "ip", "at"), Index("ix_auth_attempts_kind_email_key_at", "kind", "email_key", "at"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    email_key: Mapped[Optional[str]] = mapped_column(String(254), nullable=True)
+    ip: Mapped[str] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
 class ChatSession(Base):

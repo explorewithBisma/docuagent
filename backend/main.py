@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.api import agent, documents
+from backend.api import agent, auth, documents
 from backend.config import Settings, get_settings
 from backend.database import check_schema_current, engine
 from backend.schemas import HealthResponse
@@ -27,6 +27,7 @@ def add_cors(application: FastAPI, settings: Settings) -> None:
 
 
 add_cors(app, get_settings())
+app.include_router(auth.router)
 app.include_router(documents.router)
 app.include_router(agent.router)
 

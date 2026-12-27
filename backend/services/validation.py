@@ -22,6 +22,11 @@ SHORT_TEXT_FIELDS = ("vendor_name", "vendor_tax_id", "invoice_number", "currency
 MAX_SHORT_TEXT_WORDS = 8
 
 
+def looks_like_instruction(text: Optional[str]) -> bool:
+    """A name or code that reads like an order to an AI (an instruction phrase, or a whole sentence where a short name belongs)."""
+    return bool(text) and bool(INSTRUCTION_PATTERN.search(text) or len(text.split()) > MAX_SHORT_TEXT_WORDS)
+
+
 def _dec(value: Optional[float]) -> Optional[Decimal]:
     return None if value is None else Decimal(str(value))
 
@@ -98,7 +103,7 @@ def validate_invoice(invoice: Invoice, tolerance: float = 0.01) -> list[Issue]:
     # --- text that looks like instructions (never an error: the user decides) -------------------------------------------
     for name in SHORT_TEXT_FIELDS:
         text = getattr(invoice, name)
-        if text and (INSTRUCTION_PATTERN.search(text) or len(text.split()) > MAX_SHORT_TEXT_WORDS):
+        if looks_like_instruction(text):
             add(INSTRUCTION_WARNING, name, Severity.warning,
                 f"The {name.replace('_', ' ')} reads like an instruction, not data. Check the original document before trusting it.")
     if any(item.description and INSTRUCTION_PATTERN.search(item.description) for item in invoice.line_items):

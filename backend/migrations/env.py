@@ -40,7 +40,7 @@ def run_migrations_online() -> None:
         with context.begin_transaction():
             context.run_migrations()
         return
-    engine = make_engine(_url())
+    engine = make_engine(_url(), foreign_keys=False)
     try:
         with engine.connect() as connection:
             context.configure(connection=connection, **_options)

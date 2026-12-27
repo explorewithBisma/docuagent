@@ -9,7 +9,7 @@ from typing import Optional
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import MetaData, create_engine, inspect
+from sqlalchemy import MetaData, create_engine, event, inspect
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -29,10 +29,19 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
-def make_engine(url: str) -> Engine:
+def make_engine(url: str, foreign_keys: bool = True) -> Engine:
+    """`foreign_keys`: SQLite ignores foreign keys unless told to enforce them (Postgres always does), so the app switches them on.
+    Alembic's own engine switches them off: rebuilding a table (batch mode) is the documented exception."""
     # SQLite connections are used from FastAPI's worker threads, so the same-thread check is switched off for it.
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    return create_engine(url, connect_args=connect_args, pool_pre_ping=True)
+    engine = create_engine(url, connect_args=connect_args, pool_pre_ping=True)
+    if url.startswith("sqlite") and foreign_keys:
+        @event.listens_for(engine, "connect")
+        def _enforce_foreign_keys(dbapi_connection, record):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+    return engine
 
 
 engine = make_engine(get_settings().sqlalchemy_url)

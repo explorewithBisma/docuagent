@@ -53,6 +53,20 @@ def differences(engine):
         return compare_metadata(context, Base.metadata)
 
 
+def schema_of(engine):
+    """Tables, columns (name, type, nullable), indexes and unique constraints as the database really has them: to compare two databases with each other."""
+    inspector = inspect(engine)
+    return {
+        table: {
+            "columns": sorted((c["name"], str(c["type"]), c["nullable"]) for c in inspector.get_columns(table)),
+            "indexes": sorted((i["name"], tuple(i["column_names"]), bool(i["unique"])) for i in inspector.get_indexes(table)),
+            "unique": sorted((u["name"], tuple(u["column_names"])) for u in inspector.get_unique_constraints(table)),
+            "foreign_keys": sorted((tuple(f["constrained_columns"]), f["referred_table"], tuple(f["referred_columns"])) for f in inspector.get_foreign_keys(table)),
+        }
+        for table in inspector.get_table_names() if table != "alembic_version"
+    }
+
+
 def dump(path: Path):
     connection = sqlite3.connect(path)
     try:
@@ -113,9 +127,11 @@ def test_downgrade_to_base_and_up_again(tmp_path, engine_for):
 
 
 # --- a database made before Alembic -----------------------------------------------------------------------------------------------------------
-def test_the_old_schema_already_matches_the_models_so_stamping_is_truthful(tmp_path, engine_for):
+def test_the_old_schema_is_exactly_what_revision_0001_builds_so_stamping_is_truthful(tmp_path, engine_for):
     old_database(tmp_path)
-    assert differences(engine_for("old.db")) == []
+    command.upgrade(alembic_config(url_of(tmp_path, "fresh.db")), "0001")
+    assert schema_of(engine_for("old.db")) == schema_of(engine_for("fresh.db"))
+    assert set(schema_of(engine_for("old.db"))) == {"documents", "chat_sessions"}
 
 
 def test_stamp_then_upgrade_leaves_every_row_exactly_as_it_was(tmp_path, engine_for):
@@ -140,6 +156,48 @@ def test_running_the_baseline_on_the_old_database_without_stamping_fails_instead
     assert dump(path) == before
 
 
+# --- revision 0002: the account tables ----------------------------------------------------------------------------------------------------------
+ACCOUNT_TABLES = {"companies", "users", "memberships", "auth_sessions", "auth_attempts"}
+
+
+def test_0002_adds_the_account_tables_and_leaves_every_existing_row_alone(tmp_path, engine_for):
+    path = old_database(tmp_path)
+    before = dump(path)
+    config = alembic_config(url_of(tmp_path, "old.db"))
+    command.stamp(config, "0001")
+    command.upgrade(config, "0002")
+    assert dump(path) == before
+    assert ACCOUNT_TABLES <= set(inspect(engine_for("old.db")).get_table_names())
+    assert differences(engine_for("old.db")) == []
+
+
+def test_0002_enforces_one_company_per_user_and_unique_emails_in_the_database_itself(tmp_path):
+    command.upgrade(alembic_config(url_of(tmp_path)), "head")
+    connection = sqlite3.connect(tmp_path / "test.db")
+    now = "2026-12-27 10:00:00.000000"
+    connection.executescript(f"""
+        INSERT INTO companies (id, name, created_at) VALUES (1, 'A', '{now}'), (2, 'B', '{now}');
+        INSERT INTO users (id, email, password_hash, is_active, created_at) VALUES (1, 'x@example.com', 'h', 1, '{now}');
+        INSERT INTO memberships (user_id, company_id, role, created_at) VALUES (1, 1, 'owner', '{now}');
+    """)
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute(f"INSERT INTO memberships (user_id, company_id, role, created_at) VALUES (1, 2, 'member', '{now}')")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute(f"INSERT INTO users (id, email, password_hash, is_active, created_at) VALUES (2, 'x@example.com', 'h', 1, '{now}')")
+    connection.close()
+
+
+def test_0002_downgrade_removes_only_its_own_tables(tmp_path, engine_for):
+    path = old_database(tmp_path)
+    before = dump(path)
+    config = alembic_config(url_of(tmp_path, "old.db"))
+    command.stamp(config, "0001")
+    command.upgrade(config, "0002")
+    command.downgrade(config, "0001")
+    assert dump(path) == before
+    assert set(inspect(engine_for("old.db")).get_table_names()) == {"documents", "chat_sessions", "alembic_version"}
+
+
 # --- the start-up check --------------------------------------------------------------------------------------------------------------------
 def test_an_empty_database_is_refused_with_the_command_to_run(engine_for):
     with pytest.raises(SchemaOutOfDate, match="alembic upgrade head"):
@@ -155,8 +213,8 @@ def test_a_database_without_a_migration_record_is_refused_and_told_to_stamp(tmp_
 
 def test_a_database_behind_the_code_is_refused(tmp_path, engine_for, monkeypatch):
     command.upgrade(alembic_config(url_of(tmp_path)), "head")
-    monkeypatch.setattr(database, "latest_revision", lambda: "0002")
-    with pytest.raises(SchemaOutOfDate, match=r"revision 0001 but this code needs 0002.*alembic upgrade head"):
+    monkeypatch.setattr(database, "latest_revision", lambda: "0003")
+    with pytest.raises(SchemaOutOfDate, match=r"revision 0002 but this code needs 0003.*alembic upgrade head"):
         check_schema_current(engine_for())
 
 
@@ -181,7 +239,7 @@ def test_the_app_will_not_start_on_an_out_of_date_database_and_starts_on_a_curre
 
 
 def test_the_latest_revision_is_known():
-    assert latest_revision() == "0001"                                                      # bump together with each new revision
+    assert latest_revision() == "0002"                                                      # bump together with each new revision
 
 
 # --- guards ------------------------------------------------------------------------------------------------------------------------------------

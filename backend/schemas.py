@@ -8,7 +8,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Annotated, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from backend.timeutil import as_utc
 
@@ -148,3 +148,40 @@ class HealthResponse(BaseModel):
 class ConfirmRequest(BaseModel):
     override_issues: bool = False   # confirm even though the document still has error-level issues
     acknowledge_instruction_warning: bool = False   # "I checked the original document": required when text reads like an instruction
+
+
+# --- accounts (Task 23). Requests refuse unknown fields, so a body can never set is_active, role, company_id and the like. ---------------------------
+class RegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=1000, repr=False)           # the real 10-128 limit (and its message) is in services/accounts.py
+    company_name: str = Field(max_length=1000)
+    company_tax_id: Optional[str] = Field(None, max_length=1000)
+    display_name: Optional[str] = Field(None, max_length=1000)
+    invite_code: Optional[str] = Field(None, max_length=200, repr=False)
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=1000, repr=False)
+
+
+class UserOut(BaseModel):
+    id: int
+    email: str
+    display_name: Optional[str] = None
+
+
+class CompanyOut(BaseModel):
+    id: int
+    name: str
+    tax_id: Optional[str] = None
+
+
+class MeOut(BaseModel):
+    """Who is logged in. Never contains the password hash or the session token."""
+    user: UserOut
+    company: CompanyOut
+    role: str
+

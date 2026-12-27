@@ -3,7 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -35,6 +35,18 @@ class Settings(BaseSettings):
 
     # --- CORS (which web pages may call the API from a browser) ----------------------------------------------------
     cors_origins: str = "http://localhost:5173"  # comma-separated origins, e.g. "http://localhost:5173,https://app.example.com". Never "*".
+
+    # --- Accounts (Task 23) ----------------------------------------------------------------------------------------
+    registration_open: bool = False             # false (default): nobody can register. true: anyone can, or only people with INVITE_CODE when that is set
+    invite_code: SecretStr = SecretStr("")      # when set (and registration is open) it must be sent with the registration; never printed or logged
+    session_cookie_name: str = "docuagent_session"
+    session_days: int = 14                      # a login lasts this long (then the user logs in again); logout ends it at once
+    cookie_secure: bool = False                 # true in production (https): the browser then sends the cookie only over https
+    login_window_minutes: int = 15              # failed attempts are counted over this long
+    login_max_attempts: int = 5                 # failed logins per email + IP address in the window; more is refused (429) even with the right password
+    login_max_attempts_per_email: int = 20      # failed logins for one email from ANY address (distributed guessing)
+    login_max_attempts_per_ip: int = 30         # failed logins from one address for ANY email (password spraying)
+    register_max_attempts: int = 10             # wrong invite codes per IP address in the window
 
     # --- Uploads ---------------------------------------------------------------------------------------------------
     upload_dir: Path = Field(default=PROJECT_ROOT / "uploads")
