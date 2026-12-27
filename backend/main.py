@@ -7,13 +7,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.api import agent, documents
 from backend.config import Settings, get_settings
-from backend.database import init_db
+from backend.database import check_schema_current, engine
 from backend.schemas import HealthResponse
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()                       # create the tables on first start
+    check_schema_current(engine)    # refuses to start on an out-of-date database; it never changes it (the schema changes only with `alembic upgrade head`)
     yield
 
 

@@ -85,7 +85,11 @@ python -m venv .venv
 .venv\Scripts\activate                 # macOS/Linux: source .venv/bin/activate
 pip install -r requirements-dev.txt    # runtime + test packages (use requirements.txt for runtime only)
 copy .env.example .env                 # macOS/Linux: cp .env.example .env   - then put your own keys in .env
+alembic upgrade head                   # creates the tables (a new database). The app refuses to start on an out-of-date database.
 ```
+
+**A database made before Alembic** (it has tables but no `alembic_version`; the app says so at start-up): back it up first (copy `docuagent.db` while the server is stopped), then run `alembic stamp 0001` once (it only marks the database, no row changes), then `alembic upgrade head`.
+After pulling code that adds a migration, run `alembic upgrade head` again. `alembic current` shows where the database is.
 
 `.env` (never commit it; it is git-ignored):
 
@@ -163,5 +167,5 @@ The sample PDFs are generated from fake data: a clean invoice, a receipt, an inv
 ## Notes
 
 - Uploaded files are kept in `uploads/` (git-ignored) so the original can be compared with the extracted fields.
-- Phase 1 creates the tables on start-up and has no migrations.
+- The schema is changed only by Alembic migrations (`backend/migrations/versions`); the app checks at start-up that the database is current and never changes it by itself.
 - DocuAgent replaced an older project (Spreadsheet Helper), which is no longer kept.

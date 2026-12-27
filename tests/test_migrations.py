@@ -1,0 +1,207 @@
+"""Alembic: the migrations build the same schema as the models, an existing pre-Alembic database can be stamped without changing a row, and the app
+refuses to start on a database that is not at the latest revision. Every test uses its own temporary database, never docuagent.db."""
+
+import re
+import sqlite3
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from fastapi.testclient import TestClient
+from sqlalchemy import inspect
+
+import backend.database as database
+from backend import models  # noqa: F401
+from backend.database import Base, SchemaOutOfDate, alembic_config, check_schema_current, latest_revision, make_engine
+from backend.main import app
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# The schema EXACTLY as `create_all` made it before Alembic existed. Frozen on purpose: later revisions change the models, never this text.
+PRE_ALEMBIC_SQL = """
+CREATE TABLE documents (
+    id INTEGER NOT NULL, status VARCHAR(16) NOT NULL, filename VARCHAR(255) NOT NULL, content_type VARCHAR(64) NOT NULL,
+    file_hash VARCHAR(64) NOT NULL, file_path VARCHAR(512) NOT NULL, provider VARCHAR(32), data JSON NOT NULL, issues JSON NOT NULL,
+    duplicate JSON, vendor_key VARCHAR(255), invoice_number_key VARCHAR(128), total FLOAT, invoice_date VARCHAR(10),
+    created_at DATETIME NOT NULL, confirmed_at DATETIME, PRIMARY KEY (id)
+);
+CREATE INDEX ix_documents_status ON documents (status);
+CREATE UNIQUE INDEX ix_documents_file_hash ON documents (file_hash);
+CREATE INDEX ix_documents_vendor_key ON documents (vendor_key);
+CREATE INDEX ix_documents_invoice_number_key ON documents (invoice_number_key);
+CREATE TABLE chat_sessions (
+    id VARCHAR(64) NOT NULL, document_id INTEGER, messages JSON NOT NULL, pending_action JSON,
+    created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, PRIMARY KEY (id)
+);
+"""
+OLD_ROWS = [
+    ("INSERT INTO documents VALUES (1,'confirmed','a.pdf','application/pdf','h1','uploads/h1.pdf','groq','{\"vendor_name\": \"Acme\"}','[]',NULL,'acme','inv1',10.5,'2024-03-01','2026-11-01 09:00:00.000000','2026-11-02 09:00:00.000000')"),
+    ("INSERT INTO documents VALUES (2,'draft','b.pdf','application/pdf','h2','uploads/h2.pdf',NULL,'{}','[{\"code\": \"x\"}]','{\"kind\": \"exact\"}',NULL,NULL,NULL,NULL,'2026-11-03 09:00:00.000000',NULL)"),
+    ("INSERT INTO chat_sessions VALUES ('doc-2',2,'[{\"role\": \"user\", \"content\": \"hi\"}]','{\"document_id\": 2}','2026-11-03 09:00:00.000000','2026-11-03 09:05:00.000000')"),
+]
+
+
+def url_of(tmp_path: Path, name: str = "test.db") -> str:
+    return f"sqlite:///{(tmp_path / name).as_posix()}"
+
+
+def differences(engine):
+    with engine.connect() as connection:
+        context = MigrationContext.configure(connection, opts={"compare_type": True, "target_metadata": Base.metadata})
+        return compare_metadata(context, Base.metadata)
+
+
+def dump(path: Path):
+    connection = sqlite3.connect(path)
+    try:
+        return {table: connection.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall() for table in ("documents", "chat_sessions")}
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def engine_for(tmp_path):
+    made = []
+
+    def make(name="test.db"):
+        engine = make_engine(url_of(tmp_path, name))
+        made.append(engine)
+        return engine
+
+    yield make
+    for engine in made:
+        engine.dispose()
+
+
+def old_database(tmp_path: Path, name: str = "old.db") -> Path:
+    path = tmp_path / name
+    connection = sqlite3.connect(path)
+    connection.executescript(PRE_ALEMBIC_SQL)
+    for statement in OLD_ROWS:
+        connection.execute(statement)
+    connection.commit()
+    connection.close()
+    return path
+
+
+# --- the migrations and the models agree -------------------------------------------------------------------------------------------------------
+def test_upgrade_head_on_a_new_database_gives_exactly_the_schema_the_models_describe(tmp_path, engine_for):
+    command.upgrade(alembic_config(url_of(tmp_path)), "head")
+    engine = engine_for()
+    assert differences(engine) == []
+    inspector = inspect(engine)
+    assert {"documents", "chat_sessions", "alembic_version"} <= set(inspector.get_table_names())
+    check_schema_current(engine)                                                            # and the start-up check is satisfied
+
+
+def test_the_baseline_keeps_the_indexes_that_matter(tmp_path, engine_for):
+    command.upgrade(alembic_config(url_of(tmp_path)), "head")
+    indexes = {i["name"]: i for i in inspect(engine_for()).get_indexes("documents")}
+    assert indexes["ix_documents_file_hash"]["unique"]                                      # the same file cannot be stored twice
+    assert {"ix_documents_status", "ix_documents_vendor_key", "ix_documents_invoice_number_key"} <= set(indexes)
+
+
+def test_downgrade_to_base_and_up_again(tmp_path, engine_for):
+    config = alembic_config(url_of(tmp_path))
+    command.upgrade(config, "head")
+    command.downgrade(config, "base")
+    assert set(inspect(engine_for()).get_table_names()) == {"alembic_version"}
+    command.upgrade(config, "head")
+    assert differences(engine_for()) == []
+
+
+# --- a database made before Alembic -----------------------------------------------------------------------------------------------------------
+def test_the_old_schema_already_matches_the_models_so_stamping_is_truthful(tmp_path, engine_for):
+    old_database(tmp_path)
+    assert differences(engine_for("old.db")) == []
+
+
+def test_stamp_then_upgrade_leaves_every_row_exactly_as_it_was(tmp_path, engine_for):
+    path = old_database(tmp_path)
+    before = dump(path)
+    assert len(before["documents"]) == 2 and len(before["chat_sessions"]) == 1
+    config = alembic_config(url_of(tmp_path, "old.db"))
+
+    command.stamp(config, "0001")
+    command.upgrade(config, "head")
+
+    assert dump(path) == before
+    check_schema_current(engine_for("old.db"))
+    assert differences(engine_for("old.db")) == []
+
+
+def test_running_the_baseline_on_the_old_database_without_stamping_fails_instead_of_damaging_it(tmp_path):
+    path = old_database(tmp_path)
+    before = dump(path)
+    with pytest.raises(Exception, match="already exists"):
+        command.upgrade(alembic_config(url_of(tmp_path, "old.db")), "head")
+    assert dump(path) == before
+
+
+# --- the start-up check --------------------------------------------------------------------------------------------------------------------
+def test_an_empty_database_is_refused_with_the_command_to_run(engine_for):
+    with pytest.raises(SchemaOutOfDate, match="alembic upgrade head"):
+        check_schema_current(engine_for())
+
+
+def test_a_database_without_a_migration_record_is_refused_and_told_to_stamp(tmp_path, engine_for):
+    old_database(tmp_path)
+    with pytest.raises(SchemaOutOfDate, match=r"alembic stamp 0001.*alembic upgrade head"):
+        check_schema_current(engine_for("old.db"))
+    assert dump(tmp_path / "old.db")["documents"]                                           # the check changed nothing
+
+
+def test_a_database_behind_the_code_is_refused(tmp_path, engine_for, monkeypatch):
+    command.upgrade(alembic_config(url_of(tmp_path)), "head")
+    monkeypatch.setattr(database, "latest_revision", lambda: "0002")
+    with pytest.raises(SchemaOutOfDate, match=r"revision 0001 but this code needs 0002.*alembic upgrade head"):
+        check_schema_current(engine_for())
+
+
+def test_a_database_ahead_of_the_code_is_refused_without_advice_to_downgrade(tmp_path, engine_for):
+    command.upgrade(alembic_config(url_of(tmp_path)), "head")
+    connection = sqlite3.connect(tmp_path / "test.db")
+    connection.execute("UPDATE alembic_version SET version_num = '9999'")
+    connection.commit()
+    connection.close()
+    with pytest.raises(SchemaOutOfDate, match="newer than this code"):
+        check_schema_current(engine_for())
+
+
+def test_the_app_will_not_start_on_an_out_of_date_database_and_starts_on_a_current_one(tmp_path, engine_for, monkeypatch):
+    monkeypatch.setattr("backend.main.engine", engine_for())                                # a temporary database, never docuagent.db
+    with pytest.raises(SchemaOutOfDate):
+        with TestClient(app):
+            pass
+    command.upgrade(alembic_config(url_of(tmp_path)), "head")
+    with TestClient(app) as client:
+        assert client.get("/health").json() == {"status": "ok"}
+
+
+def test_the_latest_revision_is_known():
+    assert latest_revision() == "0001"                                                      # bump together with each new revision
+
+
+# --- guards ------------------------------------------------------------------------------------------------------------------------------------
+def test_the_app_never_creates_tables_itself():
+    offenders = [str(p.relative_to(ROOT)) for p in (ROOT / "backend").rglob("*.py") if "create_all" in p.read_text(encoding="utf-8") and "migrations" not in p.parts]
+    assert offenders == [], "the schema changes only through an Alembic revision (create_all is for tests)"
+
+
+def test_revisions_use_plain_sqlalchemy_types_and_never_import_app_code():
+    for path in (ROOT / "backend" / "migrations" / "versions").glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"^\s*(from|import)\s+backend", text, re.M), f"{path.name} imports app code, which can change later"
+
+
+def test_the_revision_ids_form_one_straight_line():
+    from alembic.script import ScriptDirectory
+    script = ScriptDirectory.from_config(alembic_config())
+    assert len(script.get_heads()) == 1                                                     # two heads would mean two branches nobody merged
+
+
+def test_a_percent_sign_in_the_url_survives_the_config_file_format():
+    url = "postgresql+psycopg://user:p%40ss@host/db"
+    assert alembic_config(url).get_main_option("sqlalchemy.url") == url

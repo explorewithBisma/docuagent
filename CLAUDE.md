@@ -9,6 +9,7 @@ The local folder may still be renamed by the user. Do not rename the folder or p
 ## Folder structure
 ```
 backend/   config.py (pydantic-settings, reads .env)   schemas.py (Pydantic v2, Invoice = LLM response schema)   models.py   database.py   main.py
+           migrations/                 Alembic (env.py, versions/); alembic.ini is at the repo root
            api/documents.py            thin FastAPI routes, no business logic
            services/                   documents.py (workflow)  files.py  normalize.py  validation.py  duplicates.py
            llm/                        base.py (LLMClient, errors, PROMPT)  groq_client.py  gemini.py  runner.py (retry + fallback, build_extractor)
@@ -25,6 +26,8 @@ tests/     conftest.py (FakeLLM, tmp DB)   fixtures/make_samples.py (5 fake PDFs
 python -m venv .venv && .venv\Scripts\activate         # macOS/Linux: source .venv/bin/activate
 pip install -r requirements-dev.txt
 copy .env.example .env                                  # then add your own keys
+alembic upgrade head                                    # create / update the tables (a NEW database). The app refuses to start on an out-of-date one.
+                                                        # a database made before Alembic (tables, no alembic_version): back it up, then `alembic stamp 0001` once, then `alembic upgrade head`
 uvicorn backend.main:app --reload --timeout-graceful-shutdown 2   # API + docs at http://localhost:8000/docs (the timeout: reloads hang on open browser connections and keep serving old code)
 pytest                                                  # unit + API tests, AI mocked, no network
 pytest -m integration                                   # real Groq/Gemini/agent-model calls (spends free-tier quota; skipped without keys)
@@ -94,7 +97,7 @@ Upload (PDF/PNG/JPG, 10 MB, 5 pages, type checked by magic bytes), SHA-256 file 
 provider fallback, validation, duplicate detection (same file / exact vendor + normalised invoice number / possible: similar vendor + same total + dates
 within 3 days), edit with PATCH (re-validated), confirm, a Streamlit UI (since replaced by React; tag `streamlit-final`), SQLite or Postgres via `DATABASE_URL`, pytest suite.
 Endpoints: `POST /documents/upload`, `GET /documents`, `GET /documents/{id}`, `GET /documents/{id}/file`, `PATCH /documents/{id}`, `POST /documents/{id}/confirm`, `GET /health`.
-Not built: migrations (tables are created on start-up), auth, deployment.
+Migrations: Alembic since Task 23 step 1 (see "Migrations"). Not built yet: auth (Tasks 23-24, in progress), deployment.
 
 ## Excel export (Task 22; code in `backend/services/export.py`, route in `backend/api/documents.py`)
 - `GET /documents/export.xlsx?status=&date_from=&date_to=`: sheets "Invoices" and "Line items" (openpyxl, in `requirements.txt`). **Default is confirmed documents only**; `status=all` adds drafts; the dates filter the INVOICE date, inclusive. The React button exports what the Status filter shows (no filter = `all`).
@@ -107,12 +110,44 @@ Agent loop with function calling (7 tools: get_document, extract_document, valid
 chat sessions in the DB, `POST /agent/chat`, `GET /agent/sessions/{id}`, `POST /agent/sessions/{id}/approve|reject`, an Agent chat page (now in React) with
 Approve & Save / Reject and a "What the agent did" panel. Groq 503 "over capacity" is retried like 429.
 
+## Migrations (Alembic, Task 23 step 1)
+- The schema changes ONLY through a revision in `backend/migrations/versions/`. `Base.metadata.create_all` is no longer used by the app (tests still use it for speed, and a test proves the migrations and the models give the same schema).
+- Revision `0001` is the baseline: exactly the two tables the app had before Alembic. A database made before Alembic gets `alembic stamp 0001` (after a backup).
+- Start-up (`backend/database.py: check_schema_current`, called from the lifespan) REFUSES to start if the database is not at the latest revision and prints the command to run. It never migrates by itself (safe for a shared database).
+- `env.py` takes the URL from `Settings.sqlalchemy_url` and uses batch mode (`render_as_batch=True`) because SQLite cannot ALTER tables; constraints get names from the naming convention in `Base.metadata`, name new ones explicitly anyway.
+- Migrations must not import app code that can change later (no `UTCDateTime`, no models): write plain `sa.` types. Back up `docuagent.db` before any `alembic upgrade` on real data (SQLite backup API, not a file copy while the server runs; backups are `docuagent.bak-*.db`, git-ignored).
+- Every revision needs a test on a database in the PREVIOUS schema with rows in it (data migrations especially).
+
+## Accounts, companies and sections (Tasks 23-24: the DECIDED plan; built step by step, mark a step done here when it is committed)
+Why: before this nothing is scoped. `file_hash` was globally unique (company B would be told "already uploaded, document #7"), chat ids were chosen by the client (`doc-<id>`), the duplicate check and the agent tools read every document, `_close_save_requests` looped over every chat, CORS had no credentials. The user asked for this work, so "auth" is no longer out of scope; deployment still is.
+
+**Decisions (user, 2026-12-27)**
+1. Rename the party fields to `party_name` / `party_tax_id` (shown as Vendor for a purchase, Customer for a sales document), in its own step, with an alias (`AliasChoices`) so old stored data and old chat history (tool traces with `vendor_name`) still load. `vendor_key` becomes `party_key`.
+2. Chats are per user: one chat per user and document; the server builds the id `co<company>-u<user>-doc<id>`; the client sends only `document_id`.
+3. Registration is controlled: `REGISTRATION_OPEN` (default false) and `INVITE_CODE`; plus per-company DAILY caps on uploads and agent chats (each is a paid/rate-limited AI call).
+4. Confirm rules: direction always required; category required for a purchase; NEITHER can be skipped with "Save anyway" (they drive duplicates and exports).
+5. Existing documents become `direction = purchase`, category "Other", `direction_source = migration` (shown as unchecked).
+6. Dev uses a Vite proxy (`/api` -> :8000) so the browser sees ONE origin; the production page and API must share a parent domain. Never `SameSite=None`.
+Additions: (a) when the agent sets direction/category through `update_fields` WITH a quote from the user's own message (the existing grounding rule), that is the user's choice (`direction_source = user`), so the user need not go to the review page; a suggestion the AI made by itself never counts. Saving still needs the user's Approve. (b) The company name and tax ID are user-typed: wrap them in `<data>...</data>` in EVERY AI prompt (extraction and agent), like category names, and run the instruction-text check on them at registration (refuse the registration, ask the user to rephrase).
+
+**Data model**: `companies` (name, tax_id), `users` (email lower-cased unique, argon2id hash), `memberships` (user, company, role; unique on user_id for now, drop that index to allow several members), `auth_sessions` (SHA-256 of a random token, user, active company, expires_at; logout deletes the row), `categories` (company_id, name, name_key, is_default, sort_order, archived_at; unique (company_id, name_key); archive, never delete; "Other" is never archivable; defaults Ingredients, Packaging, Bills, Other), `documents` + company_id NOT NULL, direction, direction_source (ai|user|migration), suggested_direction, category_id, suggested_category_id, created_by_user_id, confirmed_by_user_id, unique (company_id, file_hash), composite FK (company_id, category_id) -> categories(company_id, id); `chat_sessions` + company_id, user_id. Files live in `uploads/<company_id>/<hash>.<ext>` and a served path must resolve inside `upload_dir`. Only purchases have a category (a sales document has none; switching to sales clears it).
+
+**Auth**: opaque session cookie (HttpOnly, Secure in production, SameSite=Lax) + the `auth_sessions` table, NOT a token in browser storage and NOT JWT. Unsafe methods need a JSON body and an `Origin` matching `CORS_ORIGINS`. argon2id, 10+ characters, no composition rules, a dummy hash for an unknown email (equal timing), one error "email or password is wrong", a new token at every login, login rate limit by email and IP (table). CORS gets `allow_credentials=True` with the same exact origins (never `*`) and DELETE. Password reset and email verification wait for the deployment phase (no email service); future API clients (n8n, MCP) get per-company API keys, separate from user sessions. The front end clears the whole TanStack Query cache on login and logout.
+
+**Scoping rules (the core)**: a `Scope(company_id, user_id)` comes from the cookie and is passed to EVERY service function; document and chat queries are built only by the `scoped_*` helpers; another company's id gives the same 404 as a missing id (never 403, never a different message). Never read a company id from a request body or a tool argument. Guards: a source-scan test fails on `select(Document)`, `session.get(Document` or `select(ChatSession)` outside the scoping module; a route-matrix test walks the OpenAPI routes and fails for a route that is neither public (health, register, login) nor covered by an isolation case. Isolation tests use two companies, each with documents, chats, a pending request and categories, and prove company B can never read, change, approve, export or download company A's data, and that an unauthenticated call is 401. The duplicate check compares only the same company AND the same direction (the confirmed direction, or the AI's suggestion while unconfirmed; re-run when it changes) and its message never names another company's document. `fields_hash` (stale-approval check) must include direction and category.
+
+**Direction and category with the AI**: the extraction prompt gets the company name/tax ID (in `<data>`) and the active purchase category names; the model returns `suggested_direction` and `suggested_category` (a name not in the list is dropped). The AI never sets `direction`/`category_id`; the page pre-fills the suggestion labelled "AI suggests", and Confirm is refused while `direction_source` is `ai`. Missing-party messages use the direction's label; a warning when the other party looks like the user's own company.
+
+**Existing data (step 5)**: the migration creates company 1 "Default company" with its categories, gives all documents `company_id = 1` (purchase / Other / `migration`), moves files to `uploads/1/`, keeps the chats with pending requests cleared. NO "first registration claims it" rule (a stranger could on a deployed server): the owner runs `python -m backend.cli adopt-legacy --email ...`, which makes the user owner of company 1 and attaches the old chats. That command must exist before the scoping step reaches `main`, or the old data is unreachable.
+
+**Build order** (each step is tested and committed on its own; summary to the user before every commit): TASK 23: 1 Alembic baseline [in progress] - 2 auth core (tables, register/login/logout/me, cookie, CSRF, rate limit, registration controls, caps settings) - 3 scope the documents, files, export and duplicate check + isolation matrix + source-scan test - 4 scope the agent (chat ids, tools, approve/reject, `_close_save_requests`) - 5 `adopt-legacy` + legacy data move - 6 front-end auth (login, register, logout, guard, 401 handling, cache clearing, Vite proxy, new chat ids, browser scenarios with a mocked `/auth/me`). TASK 24: 7 party rename + alias - 8 direction (column, validation, chooser, Sales/Purchases tabs, direction-aware duplicates, export filter) - 9 categories (table, seeding, CRUD, settings page, picker, list and export filters) - 10 AI suggestion (prompt, schema, "AI suggests", confirm refused until chosen) - 11 agent sets direction/category (`update_fields`, grounding for the words, `fields_hash`, prompt, approval card).
+
 ## Roadmap
 1. Phase 3 (done): React front end (the API stays the contract): Documents list, review page (edit, save, confirm, Save anyway), Upload and Agent chat, all with Vitest tests and the safe browser check. Streamlit is retired and removed; `git checkout streamlit-final` brings it back.
 2. Phase 4: n8n automation, chat with invoices (RAG / analytics), MCP server.
 3. Then deploy (Postgres/Neon, auth, migrations).
    - Audit trail: keep per-document chat history and approval records instead of deleting history on document switch.
-Out of scope until its phase: n8n, RAG, invoice analytics, MCP, auth, deployment. Do not add them early.
+Out of scope until its phase: n8n, RAG, invoice analytics, MCP, deployment. Do not add them early. (Auth is being built now, at the user's request: see "Accounts, companies and sections"; password reset and email verification still wait for the deployment phase.)
 
 ## Working agreements
 - Run `pytest` inside `.venv` before every commit; report failures honestly.
