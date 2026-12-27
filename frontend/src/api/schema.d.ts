@@ -124,7 +124,7 @@ export interface paths {
         };
         /**
          * Export Documents
-         * @description The documents as an Excel file: sheet "Invoices" (one row per document) and sheet "Line items". Declared BEFORE /{document_id} so the
+         * @description The company's documents as an Excel file: sheet "Invoices" (one row per document) and sheet "Line items". Declared BEFORE /{document_id} so the
          *     path is not taken for a document number.
          */
         get: operations["export_documents_documents_export_xlsx_get"];

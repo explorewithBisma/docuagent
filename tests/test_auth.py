@@ -1,6 +1,6 @@
 """Accounts (Task 23 step 2): register, log in, log out, who am I. Registration is closed by default, passwords are argon2id, the login is an HttpOnly cookie
 with a random token whose hash is stored, failed logins are rate-limited, a login answers the same for every kind of failure, and a request that changes
-something needs a trusted Origin. The data routes are NOT protected yet (step 3): one test below documents that on purpose."""
+something needs a trusted Origin. The data routes are covered by tests/test_isolation.py."""
 
 import hashlib
 from datetime import datetime, timedelta, timezone
@@ -25,11 +25,10 @@ WRONG = {"detail": accounts.WRONG_LOGIN}
 
 
 @pytest.fixture
-def web(client, settings):
+def web(anonymous, settings):
     """The app with registration OPEN (the default is closed), a trusted Origin on every request, and a cookie jar like a browser's."""
     settings.registration_open = True
-    client.headers["Origin"] = ORIGIN
-    return client
+    return anonymous
 
 
 def another_device() -> TestClient:
@@ -466,12 +465,7 @@ def test_cors_still_never_allows_credentials_because_the_page_reaches_the_api_th
     assert "access-control-allow-credentials" not in response.headers
 
 
-# --- not yet: the data routes (step 3) ---------------------------------------------------------------------------------------------------------
-def test_the_data_routes_are_not_protected_yet_step_3_changes_this(web):
-    """DOCUMENTS THE INTERIM STATE. Step 3 makes every data route require a login; this test is then replaced by the isolation matrix."""
-    assert web.get("/documents").status_code == 200
-
-
+# (the data routes need a login since step 3: tests/test_isolation.py)
 # --- the tables themselves --------------------------------------------------------------------------------------------------------------------------
 def test_a_user_can_belong_to_only_one_company_for_now(session):
     session.add_all([Company(name="A"), Company(name="B"), User(email="x@example.com", password_hash="h")])

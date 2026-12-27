@@ -7,13 +7,14 @@
 from difflib import SequenceMatcher
 from typing import Optional
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.config import Settings
 from backend.models import Document
 from backend.schemas import DuplicateKind, DuplicateMatch, Invoice
+from backend.services import scope as scoped
 from backend.services.normalize import normalize_invoice_number, normalize_vendor, parse_iso_date
+from backend.services.scope import Scope
 
 TOTAL_TOLERANCE = 0.005
 
@@ -30,11 +31,12 @@ def vendors_similar(a: Optional[str], b: Optional[str], threshold: float) -> boo
     return SequenceMatcher(None, a, b).ratio() >= threshold
 
 
-def find_duplicate(session: Session, invoice: Invoice, settings: Settings, exclude_id: Optional[int] = None) -> Optional[DuplicateMatch]:
-    """The first confirmed document that duplicates `invoice` (exact matches win over possible ones), or None."""
+def find_duplicate(session: Session, scope: Scope, invoice: Invoice, settings: Settings, exclude_id: Optional[int] = None) -> Optional[DuplicateMatch]:
+    """The first confirmed document OF THE SAME COMPANY that duplicates `invoice` (exact matches win over possible ones), or None.
+    Another company's documents are never read, so a match (and its message) can never reveal them."""
     vendor = normalize_vendor(invoice.vendor_name)
     number = normalize_invoice_number(invoice.invoice_number)
-    query = select(Document).where(Document.status == "confirmed")
+    query = scoped.documents(scope).where(Document.status == "confirmed")
     if exclude_id is not None:
         query = query.where(Document.id != exclude_id)
     saved = list(session.scalars(query.order_by(Document.id)))

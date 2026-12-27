@@ -19,6 +19,7 @@ from backend.models import ChatSession, Document
 from backend.schemas import DocType, DuplicateKind, LineItem, Severity
 from backend.services import agent_sessions
 from backend.services import documents as docs
+from backend.services.scope import Scope
 
 
 class ToolError(Exception):
@@ -31,6 +32,7 @@ class ToolContext:
     settings: Settings
     extractor: ResilientExtractor
     chat: ChatSession
+    scope: Scope                               # whose documents the tools may read: from the login, never from the model's arguments
 
 
 @dataclass
@@ -110,7 +112,7 @@ def _own_document(ctx: ToolContext, document_id: int, *, change: bool) -> Docume
     if change and ctx.chat.document_id is not None and document_id != ctx.chat.document_id:
         raise ToolError(f"This chat is about document {ctx.chat.document_id}; it cannot change document {document_id}.")
     try:
-        return docs.get_or_404(ctx.db, document_id)
+        return docs.get_or_404(ctx.db, ctx.scope, document_id)
     except docs.WorkflowError as error:
         raise ToolError(str(error.detail)) from error
 
@@ -130,14 +132,14 @@ def get_document(args: DocumentArgs, ctx: ToolContext) -> ToolResult:
 def extract_document(args: DocumentArgs, ctx: ToolContext) -> ToolResult:
     doc = _own_document(ctx, args.document_id, change=True)
     try:
-        docs.reextract(ctx.db, ctx.settings, ctx.extractor, doc)
+        docs.reextract(ctx.db, ctx.settings, ctx.extractor, ctx.scope, doc)
     except docs.WorkflowError as error:
         raise _workflow(error) from error
     return ToolResult(_document_view(doc), f"read again with {doc.provider}; {len(doc.issues or [])} issue(s)")
 
 
 def validate_document(args: DocumentArgs, ctx: ToolContext) -> ToolResult:
-    doc = docs.refresh(ctx.db, ctx.settings, _own_document(ctx, args.document_id, change=False))
+    doc = docs.refresh(ctx.db, ctx.settings, ctx.scope, _own_document(ctx, args.document_id, change=False))
     errors = sum(1 for i in doc.issues if i["severity"] == Severity.error.value)
     duplicate = _duplicate_view(doc)                       # refresh() already re-ran the duplicate check, so a review can never skip it
     found = "no duplicate" if duplicate is None else f"{duplicate['kind']} duplicate of document {duplicate['document_id']}"
@@ -145,7 +147,7 @@ def validate_document(args: DocumentArgs, ctx: ToolContext) -> ToolResult:
 
 
 def check_duplicates(args: DocumentArgs, ctx: ToolContext) -> ToolResult:
-    doc = docs.refresh(ctx.db, ctx.settings, _own_document(ctx, args.document_id, change=False))
+    doc = docs.refresh(ctx.db, ctx.settings, ctx.scope, _own_document(ctx, args.document_id, change=False))
     view = _duplicate_view(doc)
     return ToolResult({"status": doc.status, "duplicate": view}, "no duplicate found" if view is None else f"{view['kind']} duplicate of document {view['document_id']}")
 
@@ -162,7 +164,7 @@ def update_fields(args: UpdateFieldsArgs, ctx: ToolContext) -> ToolResult:
     source = {"index": index, "text": ctx.chat.messages[index]["content"][:120]}
     before = copy.deepcopy(doc.data or {})
     try:
-        docs.apply_patch(ctx.db, ctx.settings, doc, patch)
+        docs.apply_patch(ctx.db, ctx.settings, ctx.scope, doc, patch)
     except docs.WorkflowError as error:
         raise _workflow(error) from error
     changes = changes_between(before, doc.data or {}, list(patch))
@@ -187,7 +189,7 @@ def request_confirmation(args: ConfirmationArgs, ctx: ToolContext) -> ToolResult
 
 
 def search_documents(args: SearchArgs, ctx: ToolContext) -> ToolResult:
-    rows = docs.search_documents(ctx.db, args.vendor, args.date_from, args.date_to, args.status)
+    rows = docs.search_documents(ctx.db, ctx.scope, args.vendor, args.date_from, args.date_to, args.status)
     found = [wrap_tree({"id": d.id, "status": d.status, "vendor": (d.data or {}).get("vendor_name"), "number": (d.data or {}).get("invoice_number"),
                         "date": d.invoice_date, "total": d.total, "currency": (d.data or {}).get("currency")}) for d in rows]
     return ToolResult({"count": len(found), "documents": found}, f"{len(found)} document(s) found")

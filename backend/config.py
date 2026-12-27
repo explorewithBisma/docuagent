@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     login_max_attempts_per_email: int = 20      # failed logins for one email from ANY address (distributed guessing)
     login_max_attempts_per_ip: int = 30         # failed logins from one address for ANY email (password spraying)
     register_max_attempts: int = 10             # wrong invite codes per IP address in the window
+    daily_upload_cap: int = 50                  # uploads that reach the AI, per company, in a rolling 24 hours (a same-file hit costs nothing); 0 = none allowed
+    daily_chat_cap: int = 200                   # agent chat messages per company per 24 hours (enforced from Task 23 step 4)
 
     # --- Uploads ---------------------------------------------------------------------------------------------------
     upload_dir: Path = Field(default=PROJECT_ROOT / "uploads")

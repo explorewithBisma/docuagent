@@ -34,12 +34,14 @@ class UTCDateTime(TypeDecorator):
 
 class Document(Base):
     __tablename__ = "documents"
+    __table_args__ = (UniqueConstraint("company_id", "file_hash", name="uq_documents_company_id_file_hash"),)       # the same file may exist in two companies
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"))                # whose it is; read ONLY through backend/services/scope.py
     status: Mapped[str] = mapped_column(String(16), default="draft", index=True)       # draft | confirmed
     filename: Mapped[str] = mapped_column(String(255))
     content_type: Mapped[str] = mapped_column(String(64))
-    file_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)        # SHA-256 of the uploaded bytes
+    file_hash: Mapped[str] = mapped_column(String(64), index=True)                     # SHA-256 of the uploaded bytes (unique per company, not globally)
     file_path: Mapped[str] = mapped_column(String(512))
     provider: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)         # which LLM read it
 
@@ -111,6 +113,18 @@ class AuthAttempt(Base):
     kind: Mapped[str] = mapped_column(String(16))
     email_key: Mapped[Optional[str]] = mapped_column(String(254), nullable=True)
     ip: Mapped[str] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class UsageEvent(Base):
+    """One AI call a company spent (kind "upload" now, "chat" in step 4). The daily caps count these rows, so a failed call counts too."""
+    __tablename__ = "usage_events"
+    __table_args__ = (Index("ix_usage_events_company_id_kind_at", "company_id", "kind", "at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    kind: Mapped[str] = mapped_column(String(16))
     at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 

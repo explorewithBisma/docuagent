@@ -67,10 +67,16 @@ def schema_of(engine):
     }
 
 
+OLD_DOCUMENT_COLUMNS = ("id, status, filename, content_type, file_hash, file_path, provider, data, issues, duplicate, vendor_key, invoice_number_key, "
+                        "total, invoice_date, created_at, confirmed_at")           # the columns the pre-Alembic table had: later revisions add more
+
+
 def dump(path: Path):
+    """The rows as the OLD schema knew them (so a revision that adds a column is not mistaken for one that changed a row)."""
     connection = sqlite3.connect(path)
     try:
-        return {table: connection.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall() for table in ("documents", "chat_sessions")}
+        return {"documents": connection.execute(f"SELECT {OLD_DOCUMENT_COLUMNS} FROM documents ORDER BY 1").fetchall(),
+                "chat_sessions": connection.execute("SELECT * FROM chat_sessions ORDER BY 1").fetchall()}
     finally:
         connection.close()
 
@@ -113,7 +119,7 @@ def test_upgrade_head_on_a_new_database_gives_exactly_the_schema_the_models_desc
 def test_the_baseline_keeps_the_indexes_that_matter(tmp_path, engine_for):
     command.upgrade(alembic_config(url_of(tmp_path)), "head")
     indexes = {i["name"]: i for i in inspect(engine_for()).get_indexes("documents")}
-    assert indexes["ix_documents_file_hash"]["unique"]                                      # the same file cannot be stored twice
+    assert not indexes["ix_documents_file_hash"]["unique"]                                  # a file hash is unique per COMPANY since 0003 (below), not globally
     assert {"ix_documents_status", "ix_documents_vendor_key", "ix_documents_invoice_number_key"} <= set(indexes)
 
 
@@ -168,7 +174,6 @@ def test_0002_adds_the_account_tables_and_leaves_every_existing_row_alone(tmp_pa
     command.upgrade(config, "0002")
     assert dump(path) == before
     assert ACCOUNT_TABLES <= set(inspect(engine_for("old.db")).get_table_names())
-    assert differences(engine_for("old.db")) == []
 
 
 def test_0002_enforces_one_company_per_user_and_unique_emails_in_the_database_itself(tmp_path):
@@ -198,6 +203,74 @@ def test_0002_downgrade_removes_only_its_own_tables(tmp_path, engine_for):
     assert set(inspect(engine_for("old.db")).get_table_names()) == {"documents", "chat_sessions", "alembic_version"}
 
 
+# --- revision 0003: documents belong to a company -----------------------------------------------------------------------------------------------
+def test_0003_puts_every_existing_document_in_one_default_company_and_changes_nothing_else(tmp_path, engine_for):
+    path = old_database(tmp_path)
+    before = dump(path)
+    config = alembic_config(url_of(tmp_path, "old.db"))
+    command.stamp(config, "0001")
+    command.upgrade(config, "head")
+    assert dump(path) == before                                                             # every old column of every row is exactly as it was
+    connection = sqlite3.connect(path)
+    companies = connection.execute("SELECT id, name FROM companies").fetchall()
+    owners = connection.execute("SELECT DISTINCT company_id FROM documents").fetchall()
+    members = connection.execute("SELECT COUNT(*) FROM memberships").fetchone()[0]
+    connection.close()
+    assert [name for _, name in companies] == ["Default company"] and owners == [(companies[0][0],)]
+    assert members == 0                                                                     # nobody owns it until `adopt-legacy` (step 5)
+    assert differences(engine_for("old.db")) == []
+
+
+def test_0003_on_a_new_database_makes_no_company(tmp_path):
+    command.upgrade(alembic_config(url_of(tmp_path)), "head")
+    connection = sqlite3.connect(tmp_path / "test.db")
+    assert connection.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == 0
+    connection.close()
+
+
+def test_0003_a_file_is_unique_per_company_in_the_database_itself(tmp_path):
+    command.upgrade(alembic_config(url_of(tmp_path)), "head")
+    connection = sqlite3.connect(tmp_path / "test.db")
+    connection.execute("PRAGMA foreign_keys=ON")
+    now = "2026-12-27 10:00:00.000000"
+    connection.executescript(f"INSERT INTO companies (id, name, created_at) VALUES (1, 'A', '{now}'), (2, 'B', '{now}');")
+
+    def add(company, file_hash):
+        connection.execute("INSERT INTO documents (company_id, status, filename, content_type, file_hash, file_path, data, issues, created_at) "
+                           f"VALUES ({company}, 'draft', 'x.pdf', 'application/pdf', '{file_hash}', 'x', '{{}}', '[]', '{now}')")
+
+    add(1, "same")
+    add(2, "same")                                                                          # another company may hold the same file
+    with pytest.raises(sqlite3.IntegrityError):
+        add(1, "same")                                                                      # the same company may not
+    with pytest.raises(sqlite3.IntegrityError):
+        add(99, "other")                                                                    # a company that does not exist
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO documents (status, filename, content_type, file_hash, file_path, data, issues, created_at) "
+                           f"VALUES ('draft', 'x.pdf', 'application/pdf', 'h', 'x', '{{}}', '[]', '{now}')")         # no company at all
+    connection.close()
+
+
+def test_0003_downgrade_gives_back_the_old_schema_and_refuses_when_two_companies_share_a_file(tmp_path, engine_for):
+    path = old_database(tmp_path)
+    before = dump(path)
+    config = alembic_config(url_of(tmp_path, "old.db"))
+    command.stamp(config, "0001")
+    command.upgrade(config, "head")
+    command.downgrade(config, "0002")
+    assert dump(path) == before
+    command.upgrade(config, "head")
+    connection = sqlite3.connect(path)
+    now = "2026-12-27 10:00:00.000000"
+    other = connection.execute(f"INSERT INTO companies (name, created_at) VALUES ('B', '{now}')").lastrowid
+    connection.execute("INSERT INTO documents (company_id, status, filename, content_type, file_hash, file_path, data, issues, created_at) "
+                       f"VALUES ({other}, 'draft', 'x.pdf', 'application/pdf', 'h1', 'x', '{{}}', '[]', '{now}')")           # the same file as document 1, in company 2
+    connection.commit()
+    connection.close()
+    with pytest.raises(Exception, match="two companies hold the same file"):
+        command.downgrade(config, "0002")
+
+
 # --- the start-up check --------------------------------------------------------------------------------------------------------------------
 def test_an_empty_database_is_refused_with_the_command_to_run(engine_for):
     with pytest.raises(SchemaOutOfDate, match="alembic upgrade head"):
@@ -213,8 +286,8 @@ def test_a_database_without_a_migration_record_is_refused_and_told_to_stamp(tmp_
 
 def test_a_database_behind_the_code_is_refused(tmp_path, engine_for, monkeypatch):
     command.upgrade(alembic_config(url_of(tmp_path)), "head")
-    monkeypatch.setattr(database, "latest_revision", lambda: "0003")
-    with pytest.raises(SchemaOutOfDate, match=r"revision 0002 but this code needs 0003.*alembic upgrade head"):
+    monkeypatch.setattr(database, "latest_revision", lambda: "0004")
+    with pytest.raises(SchemaOutOfDate, match=r"revision 0003 but this code needs 0004.*alembic upgrade head"):
         check_schema_current(engine_for())
 
 
@@ -239,7 +312,7 @@ def test_the_app_will_not_start_on_an_out_of_date_database_and_starts_on_a_curre
 
 
 def test_the_latest_revision_is_known():
-    assert latest_revision() == "0002"                                                      # bump together with each new revision
+    assert latest_revision() == "0003"                                                      # bump together with each new revision
 
 
 # --- guards ------------------------------------------------------------------------------------------------------------------------------------

@@ -4,7 +4,8 @@ The login is an HttpOnly cookie holding a random token (see AuthSession). Every 
 CORS_ORIGINS (`require_trusted_origin`): a page on another site cannot forge a request with the user's cookie. In development the page reaches the API
 through the Vite proxy, so cookie and API share one origin and CORS never has to allow credentials.
 
-`get_auth_context` is how a route learns who is asking (401 when nobody is). Step 2 uses it only for /auth/me; the data routes adopt it in step 3."""
+`get_auth_context` is how a route learns who is asking (401 when nobody is); `get_scope` turns that into the `Scope` every data route passes to the services.
+The data routers also use `require_trusted_origin` as a router dependency."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
@@ -13,6 +14,7 @@ from backend.config import Settings, get_settings
 from backend.database import get_db
 from backend.schemas import CompanyOut, LoginRequest, MeOut, RegisterRequest, UserOut
 from backend.services import accounts
+from backend.services.scope import Scope
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
@@ -31,6 +33,11 @@ def get_auth_context(request: Request, db: Session = Depends(get_db), settings: 
     if context is None:
         raise HTTPException(401, "You are not logged in.")
     return context
+
+
+def get_scope(context: accounts.AuthContext = Depends(get_auth_context)) -> Scope:
+    """Whose data this request may touch, taken from the login and from nowhere else. Every data route depends on it (a test walks all routes)."""
+    return Scope(company_id=context.company.id, user_id=context.user.id)
 
 
 def require_registration_open(settings: Settings = Depends(get_settings)) -> None:

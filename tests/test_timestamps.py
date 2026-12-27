@@ -34,12 +34,12 @@ def test_the_column_type_returns_utc_even_when_the_database_returns_another_zone
     assert column.process_bind_param(None, None) is None and column.process_result_value(None, None) is None
 
 
-def new_document(**fields) -> Document:
-    return Document(filename="x.pdf", content_type="application/pdf", file_hash=fields.pop("file_hash", "h" * 64), file_path="x", data={}, **fields)
+def new_document(company_id, **fields) -> Document:
+    return Document(company_id=company_id, filename="x.pdf", content_type="application/pdf", file_hash=fields.pop("file_hash", "h" * 64), file_path="x", data={}, **fields)
 
 
-def test_a_value_written_with_an_offset_is_stored_as_utc_and_read_back_as_utc(session):
-    doc = new_document(created_at=datetime(2026, 11, 17, 18, 32, tzinfo=PLUS_FIVE))      # 13:32 UTC
+def test_a_value_written_with_an_offset_is_stored_as_utc_and_read_back_as_utc(session, account):
+    doc = new_document(account.company_id, created_at=datetime(2026, 11, 17, 18, 32, tzinfo=PLUS_FIVE))      # 13:32 UTC
     session.add(doc)
     session.commit()
     stored = session.execute(text("SELECT created_at FROM documents WHERE id = :id"), {"id": doc.id}).scalar_one()
@@ -49,8 +49,8 @@ def test_a_value_written_with_an_offset_is_stored_as_utc_and_read_back_as_utc(se
     assert loaded.created_at == datetime(2026, 11, 17, 13, 32, tzinfo=timezone.utc) and loaded.created_at.tzinfo is not None
 
 
-def test_the_default_timestamps_are_utc_and_unset_ones_stay_none(session):
-    doc = new_document()
+def test_the_default_timestamps_are_utc_and_unset_ones_stay_none(session, account):
+    doc = new_document(account.company_id)
     session.add(doc)
     session.commit()
     session.expire_all()

@@ -4,8 +4,7 @@ Two sheets: "Invoices" (one row per document) and "Line items" (one row per line
 2 decimals, and the currency has its own column. Text that came from a document is untrusted: a cell that starts with = + - @ tab or CR would be
 run as a formula by Excel, so such text gets a leading apostrophe and is always stored as a string (see safe_text).
 
-Who may export what is decided in ONE place, `select_documents`. When login exists, add the company/user to `ExportFilters` and one `where` there;
-nothing else in this file or in the route needs to change."""
+Who may export what is decided in ONE place, `select_documents`: it takes the logged-in `Scope` and reads only that company's documents."""
 
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -16,12 +15,13 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.models import Document
 from backend.schemas import ExportStatus
+from backend.services import scope as scoped
 from backend.services.documents import WorkflowError
+from backend.services.scope import Scope
 
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
@@ -47,11 +47,11 @@ def export_filename(today: Optional[date] = None) -> str:
     return f"docuagent-export-{(today or datetime.now(timezone.utc).date()).isoformat()}.xlsx"
 
 
-def select_documents(session: Session, filters: ExportFilters) -> list[Document]:
-    """The documents to export, oldest first. THE place to add the company/user scope later."""
+def select_documents(session: Session, scope: Scope, filters: ExportFilters) -> list[Document]:
+    """The documents of the scope's company to export, oldest first. THE place that decides who may export what."""
     if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
         raise WorkflowError(422, "date_from is after date_to.")
-    query = select(Document).order_by(Document.id)
+    query = scoped.documents(scope).order_by(Document.id)
     if filters.status != ExportStatus.all:
         query = query.where(Document.status == filters.status.value)
     if filters.date_from:

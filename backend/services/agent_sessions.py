@@ -12,6 +12,8 @@ from backend.config import Settings
 from backend.models import ChatSession, Document
 from backend.schemas import Invoice, Severity
 from backend.services import documents as docs
+from backend.services import scope as scoped
+from backend.services.scope import Scope
 
 
 def _now() -> str:
@@ -60,11 +62,11 @@ def make_pending(doc: Document, save_anyway: bool) -> dict[str, Any]:
                         "warnings": sum(1 for i in issues if i["severity"] == Severity.warning.value)}}
 
 
-def live_pending(db: Session, chat: ChatSession) -> Optional[dict[str, Any]]:
+def live_pending(db: Session, scope: Scope, chat: ChatSession) -> Optional[dict[str, Any]]:
     """The save request still waiting, or None. A request for a document that is already saved is not waiting (also covers older stored data)."""
     pending = chat.pending_action
     if pending:
-        doc = db.get(Document, pending["document_id"])
+        doc = scoped.get_document(db, scope, pending["document_id"])
         if doc is not None and doc.status == "confirmed":
             return None
     return pending
@@ -76,14 +78,14 @@ def _clear(db: Session, chat: ChatSession, note: str) -> None:
     db.commit()
 
 
-def approve(db: Session, settings: Settings, chat: ChatSession, acknowledged_instructions: bool = False) -> Document:
+def approve(db: Session, settings: Settings, scope: Scope, chat: ChatSession, acknowledged_instructions: bool = False) -> Document:
     """The user clicked Approve & Save. Re-checks the fields hash, then runs the normal confirm step (same code as POST /documents/{id}/confirm)."""
     pending = chat.pending_action
     if not pending:
         raise docs.WorkflowError(409, "Nothing is waiting for approval.")
     number = pending["document_id"]
     try:
-        doc = docs.get_or_404(db, number)
+        doc = docs.get_or_404(db, scope, number)
     except docs.WorkflowError:
         _clear(db, chat, f"This save request was closed because document {number} no longer exists.")
         raise
@@ -94,11 +96,11 @@ def approve(db: Session, settings: Settings, chat: ChatSession, acknowledged_ins
         _clear(db, chat, f"This save request was closed because document {number} changed after it was requested. Ask the agent to request it again.")
         raise docs.WorkflowError(409, {"message": f"Document {number} changed after the save was requested, so the approval was refused. "
                                                   "Approval must be requested again: ask the agent to request it.", "stale": True})
-    docs.refresh(db, settings, doc)
+    docs.refresh(db, settings, scope, doc)
     if docs.needs_acknowledgement(doc) and not acknowledged_instructions:
         raise docs.acknowledgement_error(doc)             # the request stays: the user only has to check the original and tick the box
     try:
-        docs.confirm(db, settings, doc, override_issues=bool(pending.get("save_anyway")), acknowledged_instructions=acknowledged_instructions,
+        docs.confirm(db, settings, scope, doc, override_issues=bool(pending.get("save_anyway")), acknowledged_instructions=acknowledged_instructions,
                      approved_in_chat=chat.id)
     except docs.WorkflowError as error:
         detail = error.detail.get("message") if isinstance(error.detail, dict) else str(error.detail)

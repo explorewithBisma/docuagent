@@ -18,9 +18,9 @@ from backend.agent.claims import mentions_saving
 from backend.agent.llm import AgentLLM, ToolCall
 from backend.agent.tools import TOOLS, ToolContext, ToolError, tool_specs
 from backend.llm.base import LLMBadOutput, LLMError
-from backend.models import Document
 from backend.schemas import DuplicateKind
 from backend.services import agent_sessions
+from backend.services import scope as scoped
 
 log = logging.getLogger(__name__)
 
@@ -86,9 +86,9 @@ def _should_correct(ctx: ToolContext, reply: str, trace: list[dict[str, Any]]) -
     """The model talked about a save, never tried to request one, nothing is waiting, and a request could actually succeed."""
     if not mentions_saving(reply) or any(entry["tool"] == "request_confirmation" for entry in trace):
         return False
-    if agent_sessions.live_pending(ctx.db, ctx.chat) is not None or ctx.chat.document_id is None:
+    if agent_sessions.live_pending(ctx.db, ctx.scope, ctx.chat) is not None or ctx.chat.document_id is None:
         return False
-    doc = ctx.db.get(Document, ctx.chat.document_id)
+    doc = scoped.get_document(ctx.db, ctx.scope, ctx.chat.document_id)
     # request_confirmation would certainly refuse these, so do not spend a model call on them
     return doc is not None and doc.status != "confirmed" and (doc.duplicate or {}).get("kind") != DuplicateKind.exact.value
 
