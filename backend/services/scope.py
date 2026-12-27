@@ -59,6 +59,21 @@ def company_chats(session: Session, scope: Scope) -> list[ChatSession]:
     return list(session.scalars(select(ChatSession).where(ChatSession.company_id == scope.company_id)))
 
 
+# --- ADMIN reads for the one-off `adopt-legacy` command (backend/services/legacy.py). Not scoped to a user on purpose: they take a company id that the
+# --- operator chose on the command line, never one from a request. A test fails if anything but legacy.py uses them.
+def company_documents(session: Session, company_id: int) -> list[Document]:
+    return list(session.scalars(select(Document).where(Document.company_id == company_id).order_by(Document.id)))
+
+
+def unowned_chats(session: Session, company_id: int) -> list[ChatSession]:
+    """The company's old chats that no user owns yet (`user_id` NULL)."""
+    return list(session.scalars(select(ChatSession).where(ChatSession.company_id == company_id, ChatSession.user_id.is_(None)).order_by(ChatSession.id)))
+
+
+def chat_id_taken(session: Session, chat: str) -> bool:
+    return session.scalar(select(ChatSession.id).where(ChatSession.id == chat)) is not None
+
+
 # --- the daily cap on AI calls ---------------------------------------------------------------------------------------------------
 class CapReached(Exception):
     def __init__(self, kind: str, limit: int, retry_after_seconds: int):

@@ -158,6 +158,21 @@ TypeScript is pinned to 5.9 because `openapi-typescript` does not support TypeSc
 
 API: `POST /documents/upload` - `GET /documents` - `GET /documents/{id}` - `GET /documents/{id}/file` - `PATCH /documents/{id}` - `POST /documents/{id}/confirm` - `GET /documents/export.xlsx` - `GET /health` - `POST /auth/register` - `POST /auth/login` - `POST /auth/logout` - `GET /auth/me`.
 
+## Adopting the data from before accounts (`adopt-legacy`)
+
+Documents and chats made before accounts existed belong to a "Default company" that nobody is a member of, so nobody can see them. Nobody can claim them by registering (a stranger could, on a server): the operator runs this command once, on the machine that holds the database, from the repo root inside `.venv`:
+
+```
+python -m backend.cli adopt-legacy --email you@example.com --company-name "Your Real Company Ltd" --dry-run   # look first: changes nothing
+python -m backend.cli adopt-legacy --email you@example.com --company-name "Your Real Company Ltd"
+```
+
+- It asks for the password at a **hidden prompt, twice**. A password is never accepted as an argument (`--password`, `-p` ... are refused with exit code 2 and the value is not echoed), and it is never printed or logged. Same rules as registration: 10-128 characters. `--company-name` is optional (the name stays "Default company" without it) and goes through the same instruction-text check as registration.
+- It makes that **new** account the **owner** of the legacy company, gives it all the old chats (ids rebuilt as `co<company>-u<user>-doc<document>`; every message, trace and note stays exactly as it was) and moves the old flat files from `uploads/` into `uploads/<company id>/`, updating each document's `file_path`. Nothing is deleted; a file that is missing, outside the upload folder or in conflict with another file is reported and skipped, and the run continues.
+- **Before any write it backs up the database** with the SQLite backup API and prints the file name (`docuagent.bak-<date>-<time>-before-adopt-legacy.db`, next to `docuagent.db`). The database change is one transaction; if it fails, moved files are moved back. For a database that is not SQLite, make your own backup and add `--backup-done`.
+- It **refuses** (exit 1, nothing changed, no backup) when: the email already belongs to an account; the legacy company already has an owner (so a second run is refused); the database is behind the latest migration (run `alembic upgrade head` first); more than one company has no owner (choose with `--company-id`); the company name reads like an instruction. Exit 2: wrong usage, or the two passwords differ.
+- `--dry-run` prints what would change, asks no password, makes no backup and writes nothing.
+
 ## Tests
 
 ```
